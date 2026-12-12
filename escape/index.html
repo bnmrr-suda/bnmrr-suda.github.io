@@ -14,7 +14,7 @@
 <div id="app">
 
   <section id="start" class="screen">
-    <p class="brand">Virtual Escape Room</p>
+    <div class="modebar"><p class="brand">Virtual Escape Room</p><button id="hostBtn" type="button" class="ghost slim">Host mode</button></div>
     <h1 id="roomTitle"></h1>
     <p id="roomIntro" class="lead"></p>
     <p class="label">Pick a room</p>
@@ -53,6 +53,7 @@
       <button id="scanBtn" class="big alt">Scan a card</button>
       <button id="hintBtn" class="ghost">Get a hint</button>
       <button id="practiceBtn" class="ghost hidden">Practice: pretend I found it</button>
+      <button id="pauseBtn" class="ghost">Pause (admin)</button>
     </div>
     <div class="bag">
       <p class="small">Your bag</p>
@@ -60,6 +61,19 @@
       <p id="digits" class="digits"></p>
     </div>
     <p id="log" class="small"></p>
+  </section>
+
+  <section id="host" class="screen hidden">
+    <div class="modebar"><p class="brand">Virtual Escape Room</p><button id="hostBack" type="button" class="ghost slim">Back to game mode</button></div>
+    <h1>Host mode</h1>
+    <p class="lead">Print what you need to run a game. On a phone, choose "Save as PDF" in the print screen to keep a copy.</p>
+    <button id="hostCards" class="big">Print the 8 QR cards</button>
+    <p class="label">Answer sheets for</p>
+    <div id="hostRooms" class="picks"></div>
+    <button id="hostAnswers" class="big alt">Print answer sheets</button>
+    <p class="label">Settings</p>
+    <button id="hostPw" class="ghost">Change admin password</button>
+    <button id="hostClear" class="ghost">Clear the saved game on this phone</button>
   </section>
 
   <section id="scanner" class="screen hidden">
@@ -86,7 +100,7 @@
         <input id="mInput" placeholder="Your answer" autocapitalize="off" autocorrect="off" spellcheck="false">
         <div id="mChoices" class="choices"></div>
         <p id="mFeedback" class="feedback"></p>
-        <button type="submit">Answer</button>
+        <button id="mSubmit" type="submit">Answer</button>
       </form>
       <div class="mButtons">
         <button id="mHint" class="ghost hidden">Hint</button>
@@ -96,12 +110,20 @@
   </div>
 
 </div>
+<div id="printArea"></div>
 <script src="lib/jsQR.js"></script>
+<script src="cards.js"></script>
 <script src="rooms/clockmaker.js"></script>
 <script src="rooms/tomb.js"></script>
 <script src="rooms/deepsea.js"></script>
 <script src="rooms/library.js"></script>
 <script src="rooms/pirate.js"></script>
+<script src="rooms/space.js"></script>
+<script src="rooms/haunted.js"></script>
+<script src="rooms/dino.js"></script>
+<script src="rooms/arctic.js"></script>
+<script src="rooms/detective.js"></script>
+<script src="rooms/candy.js"></script>
 <script type="importmap">{"imports":{"three":"./lib/three.module.min.js"}}</script>
 <script type="module" src="game.js"></script>
 </body>

@@ -51,13 +51,13 @@ const roomById = (id) => ROOMS.find((r) => r.id === id) || ROOMS[0];
 function fresh(team, level, room, practice) {
   return { team, level, room, practice, startedAt: Date.now(), lastSeen: Date.now(), step: 1, penalty: 0,
            hintsUsed: {}, riddleHints: {}, wrong: {}, bag: [], digits: [], cardReady: {}, parts: 0,
-           compromised: false, reasons: [], warnings: 0, finished: null, finishedAt: 0 };
+           compromised: false, reasons: [], warnings: 0, finished: null, finishedAt: 0, pausedAt: 0, pausedTotal: 0 };
 }
 function save() { if (!S) return; S.lastSeen = Date.now(); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) {} }
 function load() { try { return JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (e) { return null; } }
 const running = () => S && !S.finished;
 const L = () => LEVELS[S.level];
-const elapsed = () => ((S.finishedAt || Date.now()) - S.startedAt) / 1000 + S.penalty;
+const elapsed = () => ((S.finishedAt || S.pausedAt || Date.now()) - S.startedAt - (S.pausedTotal || 0)) / 1000 + S.penalty;
 const remaining = () => L().minutes * 60 - elapsed();
 const C = () => CHAIN[S.step];
 const T = (n = S.step) => R.steps[n];
@@ -76,7 +76,7 @@ function applyTheme(room) {
 // ---------- Modal ----------
 let modalOk = null, riddleKey = null;
 function modal({ title, html = '', ok = 'OK', onOk = null }) {
-  riddleKey = null;
+  riddleKey = null; resetForm();
   $('mTitle').textContent = title;
   $('mBody').innerHTML = html;
   show($('mForm'), false); show($('mHint'), false);
@@ -85,7 +85,7 @@ function modal({ title, html = '', ok = 'OK', onOk = null }) {
   show($('modal'));
   $('mOk').focus();
 }
-function closeModal() { show($('modal'), false); const f = modalOk; modalOk = null; riddleKey = null; if (f) f(); }
+function closeModal() { resetForm(); show($('modal'), false); const f = modalOk; modalOk = null; riddleKey = null; if (f) f(); }
 const modalOpen = () => !$('modal').classList.contains('hidden');
 
 // ---------- Anti-cheat: leaving the game ----------
@@ -99,7 +99,7 @@ function compromise(reason) {
   modal({ title: 'Game compromised', html: '<p>You left the game (' + esc(reason) + '). To stop players looking up answers, leaving the game screen is not allowed.</p><p>You can keep playing, but your result will be marked <b>compromised</b>.</p>' });
 }
 document.addEventListener('visibilitychange', () => {
-  if (!running()) return;
+  if (!running() || S.pausedAt) { hiddenAt = 0; return; }
   if (document.hidden) { if (!session) hiddenAt = Date.now(); save(); return; } // Chrome ends AR if the app is left
   if (!hiddenAt) return;
   const gone = Date.now() - hiddenAt, startedInGrace = hiddenAt < graceUntil;
@@ -145,7 +145,7 @@ function tick() {
   if (!S) return;
   const r = remaining();
   for (const id of ['timer', 'timer2', 'timer3']) { $(id).textContent = fmt(r); $(id).classList.toggle('low', r < 300); }
-  if (running()) { save(); if (r <= 0) finish('timeup'); }
+  if (running()) { save(); if (r <= 0 && !S.pausedAt) finish('timeup'); }
 }
 setInterval(tick, 1000);
 
@@ -197,6 +197,7 @@ function renderRiddleExtras() {
 function answer(text) {
   if (!text.trim()) return;
   const key = riddleKey;
+  if (key === 'PW' || key === 'NEWPW') return submitPassword(text);
   if (key === 'CODE') {
     const guess = text.replace(/\D/g, '');
     if (guess === R.code) { show($('modal'), false); riddleKey = null; return escaped(); }
@@ -476,12 +477,84 @@ window.addEventListener('popstate', () => {
   guarded = false;
   if (!S) return;
   grace(1500);
-  if (modalOpen() && riddleKey) { show($('modal'), false); riddleKey = null; }
+  if (S.pausedAt || ['PW', 'NEWPW'].includes(riddleKey)) { /* stay put */ }
+  else if (modalOpen() && riddleKey) { show($('modal'), false); riddleKey = null; }
   else if (modalOpen() && !S.finished) closeModal();
   else if (!$('scanner').classList.contains('hidden')) closeScanner();
   else if (session) endAR();
   guard();
 });
+
+// ---------- Admin password, pause and host mode ----------
+const ADMIN_KEY = 'ver-admin-hash';
+async function hash(text) {
+  try { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('ver:' + text)); return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join(''); }
+  catch (e) { return 'plain:' + text; }
+}
+async function checkAdmin(pw) { let stored = null; try { stored = localStorage.getItem(ADMIN_KEY); } catch (e) {} return (await hash(pw)) === (stored || await hash('admin')); }
+let pwThen = null;
+function pwForm(title, intro, placeholder, button) {
+  modal({ title, ok: 'Cancel' });
+  $('mBody').innerHTML = '<p>' + intro + '</p>';
+  show($('mForm')); $('mInput').type = 'password'; $('mInput').value = ''; $('mInput').inputMode = 'text'; $('mInput').placeholder = placeholder;
+  $('mChoices').innerHTML = ''; $('mFeedback').textContent = ''; $('mFeedback').className = 'feedback';
+  $('mSubmit').textContent = button; $('mInput').focus();
+}
+function askPassword(title, then, intro = 'Enter the admin password.') { pwForm(title, intro, 'Admin password', 'OK'); riddleKey = 'PW'; pwThen = then; }
+async function submitPassword(text) {
+  if (riddleKey === 'NEWPW') {
+    if (text.length < 4) { $('mFeedback').textContent = 'Use at least 4 characters.'; $('mFeedback').className = 'feedback bad'; return; }
+    try { localStorage.setItem(ADMIN_KEY, await hash(text)); } catch (e) {}
+    resetForm(); return modal({ title: 'Password changed', html: '<p>The new admin password is saved on this phone. Write it down somewhere safe.</p>' });
+  }
+  if (await checkAdmin(text)) { const f = pwThen; pwThen = null; resetForm(); show($('modal'), false); riddleKey = null; if (f) f(); return; }
+  $('mFeedback').textContent = 'Wrong password.'; $('mFeedback').className = 'feedback bad'; $('mInput').select();
+}
+function resetForm() { $('mInput').type = 'text'; $('mSubmit').textContent = 'Answer'; }
+function changePassword() {
+  askPassword('Change admin password', () => { pwForm('New admin password', 'Type the new password (at least 4 characters).', 'New password', 'Save'); riddleKey = 'NEWPW'; },
+    'Enter the current admin password first.');
+}
+function pauseGame() {
+  if (!running() || S.pausedAt) return;
+  askPassword('Pause the game', () => { endAR(); S.pausedAt = Date.now(); save(); tick(); showPaused(); });
+}
+function showPaused() {
+  modal({ title: 'Game paused', html: '<p>The timer is stopped, and leaving the app is allowed while paused.</p><p>Tap Resume when the team is ready.</p>', ok: 'Resume', onOk: resumeGame });
+}
+function resumeGame() {
+  if (!S || !S.pausedAt) return;
+  S.pausedTotal = (S.pausedTotal || 0) + (Date.now() - S.pausedAt); S.pausedAt = 0; save(); tick(); renderUI();
+}
+
+// Host mode: printable cards and answer sheets.
+function openHost() { askPassword('Host mode', () => { show($('start'), false); show($('host')); renderHost(); }); }
+function renderHost() {
+  $('hostRooms').innerHTML = ROOMS.map((r) => `<label class="pick"><input type="checkbox" value="${r.id}" checked><i style="--sw:${r.colors.bg};--sw2:${r.colors.accent}"></i>${esc(r.title)}</label>`).join('');
+}
+const hostPicked = () => [...document.querySelectorAll('#hostRooms input:checked')].map((i) => roomById(i.value));
+function printHtml(html) {
+  $('printArea').innerHTML = html; document.body.classList.add('printing');
+  setTimeout(() => { try { window.print(); } catch (e) {} }, 300);
+}
+window.addEventListener('afterprint', () => { document.body.classList.remove('printing'); $('printArea').innerHTML = ''; });
+function cardsHtml() {
+  const cards = window.VER_CARDS || [];
+  return '<div class="pcards">' + cards.map((c, i) => `<figure class="pcard"><p>Virtual Escape Room · card ${i + 1} of 8</p><h2>${c.name}</h2><div class="pqr">${c.svg}</div><p>Scan me with the game's Scan a card button</p></figure>`).join('') + '</div>' +
+    '<section class="psheet"><h1>Where to hide the cards</h1><table>' + cards.map((c) => `<tr><td><b>${c.name}</b></td><td>${esc(c.where)}</td></tr>`).join('') + '</table><p>Keep a clear patch of floor and one plain wall free for the virtual clues.</p></section>';
+}
+function answersHtml(r) {
+  const strip = (h) => esc(String(h).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).replace(/\{(\w+)\}/g, (m, k) => r.items[k] ? esc(r.items[k].name) : m);
+  const where = { A: 'SEAT', B: 'SHELF', C: 'PICTURE', D: 'TABLE', E: 'CORNER', F: 'DOOR' };
+  let h = `<section class="psheet"><h1>${esc(r.title)}: host answer sheet</h1><p>${esc(r.intro)}</p><p class="pcode">Final code: <b>${r.code}</b></p>`;
+  h += '<h2>Clue chain</h2><table><tr><th>#</th><th>Clue</th><th>Where</th><th>What happens</th></tr>';
+  for (let i = 1; i <= 12; i++) { const c = CHAIN[i], st = r.steps[i];
+    h += `<tr><td>${i}</td><td>${esc(st.title)}</td><td>${c.card ? c.card + ' card' : (c.where === 'wall' ? 'AR, on a wall' : 'AR, on the floor')}</td><td>${strip(st.found || st.solved)}</td></tr>`; }
+  h += '</table><h2>Riddles and answers</h2><table><tr><th>Riddle</th><th>Easy</th><th>Medium</th><th>Hard</th></tr>';
+  for (const k of 'ABCDEF') { const q = r.riddles[k];
+    h += `<tr><td><b>${k}. ${esc(q.title)}</b><br>${where[k]}</td>` + ['easy', 'medium', 'hard'].map((lv) => `<td>${esc(q[lv].q)}<br><b>${esc(q[lv].a[0])}</b></td>`).join('') + '</tr>'; }
+  return h + '</table></section>';
+}
 
 // ---------- Start ----------
 function startGame(resume) {
@@ -503,7 +576,7 @@ async function init() {
     const gap = Date.now() - (saved.lastSeen || 0);
     show($('resumeBtn'));
     $('resumeBtn').textContent = 'Resume saved game: ' + roomById(saved.room).title;
-    $('resumeBtn').onclick = () => { S = saved; startGame(true); if (gap > RELOAD_LIMIT_MS) compromise('page closed for ' + Math.round(gap / 1000) + ' s'); };
+    $('resumeBtn').onclick = () => { S = saved; startGame(true); if (S.pausedAt) showPaused(); else if (gap > RELOAD_LIMIT_MS) compromise('page closed for ' + Math.round(gap / 1000) + ' s'); };
   }
   if (params.get('room') && roomById(params.get('room'))) chosenRoom = params.get('room');
   renderStart();
@@ -526,6 +599,13 @@ $('practiceBtn').addEventListener('click', () => {
 });
 $('practiceCards').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; closeScanner(); handleCard(b.dataset.card); });
 $('mOk').addEventListener('click', closeModal);
+$('pauseBtn').addEventListener('click', pauseGame);
+$('hostBtn').addEventListener('click', openHost);
+$('hostBack').addEventListener('click', () => { show($('host'), false); show($('start')); });
+$('hostPw').addEventListener('click', changePassword);
+$('hostCards').addEventListener('click', () => printHtml(cardsHtml()));
+$('hostAnswers').addEventListener('click', () => { const rs = hostPicked(); if (rs.length) printHtml(rs.map(answersHtml).join('')); });
+$('hostClear').addEventListener('click', () => { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} show($('resumeBtn'), false); modal({ title: 'Cleared', html: '<p>The saved game on this phone was removed.</p>' }); });
 $('mHint').addEventListener('click', () => {
   const key = riddleKey; if (!key || key === 'CODE') return;
   if (spendHint(riddleData(key).hints, S.riddleHints, key)) renderRiddleExtras();
