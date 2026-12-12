@@ -1,7 +1,7 @@
 {
   "name": "Virtual Escape Room",
   "short_name": "Escape Room",
-  "description": "Virtual Escape Room: AR escape games. Find hidden objects, scan clue cards and solve riddles to escape. Now playing: The Clockmaker's Room.",
+  "description": "Virtual Escape Room: AR escape games. Find hidden objects, scan clue cards and solve riddles to escape.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "fullscreen",

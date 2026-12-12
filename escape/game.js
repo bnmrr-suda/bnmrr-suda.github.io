@@ -1,0 +1,538 @@
+// Virtual Escape Room: plays any room defined in rooms/*.js (12 clues, 3 levels).
+// Static page: needs HTTPS for the camera and WebXR. Target: Chrome on Android with ARCore.
+import * as THREE from 'three';
+import { makeProp } from './models.js';
+
+// ---------- Settings you may want to tune ----------
+const LEAVE_LIMIT_MS = 2000;   // leaving the game longer than this marks it compromised
+const RELOAD_LIMIT_MS = 10000; // page closed or reloaded longer than this marks it compromised
+const SAVE_KEY = 'ver-game-v1';
+const CARD_PREFIXES = ['VER:', 'CLOCKROOM:']; // the first printed Clockmaker cards still work
+
+const LEVELS = {
+  easy:   { name: 'Easy',   ages: '8 to 10',  minutes: 50, hints: 3, cost: 0,  choicesAfter: 2, codeHelp: true },
+  medium: { name: 'Medium', ages: '11 to 14', minutes: 45, hints: 2, cost: 30, choicesAfter: 0, codeHelp: true },
+  hard:   { name: 'Hard',   ages: '15+',      minutes: 40, hints: 1, cost: 60, choicesAfter: 0, codeHelp: false },
+};
+
+// Every room follows the same 12-step chain, so one set of 8 cards serves them all.
+const CHAIN = [null,
+  { kind: 'hunt',    where: 'floor', obj: 'start' },
+  { kind: 'riddle',  card: 'SEAT',    riddle: 'A' },
+  { kind: 'collect', card: 'LIGHT',   obj: 'x' },
+  { kind: 'use',     where: 'floor', obj: 'container', needs: 'x', gives: 'tool', digit: 0 },
+  { kind: 'riddle',  card: 'SHELF',   riddle: 'B' },
+  { kind: 'collect', card: 'WINDOW',  obj: 'y' },
+  { kind: 'use',     where: 'wall',  obj: 'wallObj', needs: 'y', digit: 1 },
+  { kind: 'riddle',  card: 'PICTURE', riddle: 'C', useTool: true },
+  { kind: 'riddle',  card: 'TABLE',   riddle: 'D', digit: 2 },
+  { kind: 'gather',  where: 'floor', obj: 'part', count: 3 },
+  { kind: 'device',  card: 'CORNER',  obj: 'device', riddle: 'E', digit: 3 },
+  { kind: 'final',   card: 'DOOR',    riddle: 'F' },
+];
+const CARDS = ['SEAT', 'LIGHT', 'SHELF', 'WINDOW', 'PICTURE', 'TABLE', 'CORNER', 'DOOR'];
+const ROOMS = window.VER_ROOMS || [];
+
+// ---------- Helpers ----------
+const $ = (id) => document.getElementById(id);
+const show = (el, on = true) => el.classList.toggle('hidden', !on);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9 ]/g, '').trim().replace(/^(a|an|the) /, '').replace(/\s+/g, '');
+const fmt = (sec) => { sec = Math.max(0, Math.round(sec)); return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0'); };
+const hex = (n) => '#' + n.toString(16).padStart(6, '0');
+
+let S = null, R = null; // game state, current room
+let chosenLevel = 'medium', chosenRoom = (ROOMS[0] || {}).id;
+let arSupported = false;
+const params = new URLSearchParams(location.search);
+const forcePractice = params.has('practice');
+const roomById = (id) => ROOMS.find((r) => r.id === id) || ROOMS[0];
+
+function fresh(team, level, room, practice) {
+  return { team, level, room, practice, startedAt: Date.now(), lastSeen: Date.now(), step: 1, penalty: 0,
+           hintsUsed: {}, riddleHints: {}, wrong: {}, bag: [], digits: [], cardReady: {}, parts: 0,
+           compromised: false, reasons: [], warnings: 0, finished: null, finishedAt: 0 };
+}
+function save() { if (!S) return; S.lastSeen = Date.now(); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) {} }
+function load() { try { return JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (e) { return null; } }
+const running = () => S && !S.finished;
+const L = () => LEVELS[S.level];
+const elapsed = () => ((S.finishedAt || Date.now()) - S.startedAt) / 1000 + S.penalty;
+const remaining = () => L().minutes * 60 - elapsed();
+const C = () => CHAIN[S.step];
+const T = (n = S.step) => R.steps[n];
+const item = (k) => R.items[k];
+const fill = (html) => String(html).replace(/\{(\w+)\}/g, (m, k) => (R.items[k] ? esc(R.items[k].name) : m));
+const bagAdd = (name) => { if (!S.bag.includes(name)) S.bag.push(name); };
+const bagDrop = (name) => { S.bag = S.bag.filter((b) => b !== name); };
+
+function applyTheme(room) {
+  const c = room.colors, st = document.documentElement.style;
+  st.setProperty('--wine', c.bg); st.setProperty('--brass', c.accent);
+  st.setProperty('--paper', c.paper); st.setProperty('--ink', c.ink);
+  document.querySelector('meta[name=theme-color]').setAttribute('content', c.bg);
+}
+
+// ---------- Modal ----------
+let modalOk = null, riddleKey = null;
+function modal({ title, html = '', ok = 'OK', onOk = null }) {
+  riddleKey = null;
+  $('mTitle').textContent = title;
+  $('mBody').innerHTML = html;
+  show($('mForm'), false); show($('mHint'), false);
+  $('mOk').textContent = ok; show($('mOk'));
+  modalOk = onOk;
+  show($('modal'));
+  $('mOk').focus();
+}
+function closeModal() { show($('modal'), false); const f = modalOk; modalOk = null; riddleKey = null; if (f) f(); }
+const modalOpen = () => !$('modal').classList.contains('hidden');
+
+// ---------- Anti-cheat: leaving the game ----------
+let graceUntil = 0, hiddenAt = 0;
+const grace = (ms) => { graceUntil = Math.max(graceUntil, Date.now() + ms); };
+function compromise(reason) {
+  if (!S) return;
+  S.reasons.push(reason);
+  if (S.compromised) { save(); return; }
+  S.compromised = true; save(); renderUI();
+  modal({ title: 'Game compromised', html: '<p>You left the game (' + esc(reason) + '). To stop players looking up answers, leaving the game screen is not allowed.</p><p>You can keep playing, but your result will be marked <b>compromised</b>.</p>' });
+}
+document.addEventListener('visibilitychange', () => {
+  if (!running()) return;
+  if (document.hidden) { if (!session) hiddenAt = Date.now(); save(); return; } // Chrome ends AR if the app is left
+  if (!hiddenAt) return;
+  const gone = Date.now() - hiddenAt, startedInGrace = hiddenAt < graceUntil;
+  hiddenAt = 0;
+  if (startedInGrace && gone < 4000) return; // camera or AR switching inside the game
+  if (gone >= LEAVE_LIMIT_MS) compromise('away for ' + Math.round(gone / 1000) + ' s');
+  else { S.warnings++; save(); }
+});
+window.addEventListener('pagehide', save);
+
+// ---------- UI ----------
+function renderStart() {
+  $('levels').innerHTML = Object.entries(LEVELS).map(([k, v]) =>
+    `<button type="button" data-level="${k}" aria-pressed="${k === chosenLevel}">${v.name}, ages ${v.ages}<small>${v.minutes} minutes, ${v.hints} hint${v.hints > 1 ? 's' : ''} per clue${v.cost ? ', +' + v.cost + ' s each' : ', free'}${v.choicesAfter ? ', answer choices after 2 misses' : ''}</small></button>`).join('');
+  $('rooms').innerHTML = ROOMS.map((r) =>
+    `<button type="button" data-room="${r.id}" aria-pressed="${r.id === chosenRoom}" style="--sw:${r.colors.bg};--sw2:${r.colors.accent}"><i></i><span>${esc(r.title)}<small>${esc(r.tagline)}</small></span></button>`).join('');
+  const room = roomById(chosenRoom); applyTheme(room);
+  $('roomTitle').textContent = room.title;
+  $('roomIntro').textContent = room.intro;
+}
+function renderUI() {
+  if (!S) return;
+  const st = T(), ch = C();
+  $('objTitle').textContent = st.title;
+  $('objText').innerHTML = fill(st.objective);
+  $('levelTag').textContent = (S.team ? S.team + ' · ' : '') + L().name + (S.practice ? ' · practice' : '');
+  $('stepNo').textContent = 'Clue ' + Math.min(S.step, 12) + ' of 12';
+  for (const id of ['flag', 'flag3']) show($(id), S.compromised);
+  const bag = $('bag'); bag.innerHTML = '';
+  const things = [...S.bag]; if (S.parts) things.push(item('part').plural + ' × ' + S.parts);
+  if (!things.length) bag.innerHTML = '<em>Empty</em>';
+  for (const t of things) { const s = document.createElement('span'); s.textContent = t; bag.appendChild(s); }
+  $('digits').textContent = S.digits.length ? 'Code digits found: ' + S.digits.join(' ') : '';
+  const arStep = ['hunt', 'use', 'gather'].includes(ch.kind) || (['collect', 'device'].includes(ch.kind) && S.cardReady[S.step]);
+  $('arBtn').disabled = !arStep || S.practice || S.finished;
+  $('arBtn').textContent = S.practice ? 'AR not available here' : (arStep ? (['collect', 'device'].includes(ch.kind) ? 'Reveal the ' + item(ch.obj).name : 'Look around in AR') : 'Find and scan a card');
+  show($('practiceBtn'), S.practice && arStep && !S.finished);
+  $('scanBtn').disabled = !!S.finished;
+  $('hintBtn').disabled = !!S.finished;
+  $('log').textContent = S.warnings ? 'Short exits noticed: ' + S.warnings : '';
+}
+function tick() {
+  if (!S) return;
+  const r = remaining();
+  for (const id of ['timer', 'timer2', 'timer3']) { $(id).textContent = fmt(r); $(id).classList.toggle('low', r < 300); }
+  if (running()) { save(); if (r <= 0) finish('timeup'); }
+}
+setInterval(tick, 1000);
+
+function spendHint(list, usedMap, key) {
+  const used = usedMap[key] || 0, max = Math.min(L().hints, list.length);
+  if (used >= max) return false;
+  usedMap[key] = used + 1; S.penalty += L().cost; save(); tick(); return true;
+}
+function stepHint() {
+  const list = T().hints || [];
+  if (!spendHint(list, S.hintsUsed, S.step)) return modal({ title: 'No hints left', html: '<p>You have used every hint for this clue at this level.</p>' });
+  const n = S.hintsUsed[S.step], max = Math.min(L().hints, list.length);
+  modal({ title: 'Hint ' + n + ' of ' + max, html: '<ol>' + list.slice(0, n).map((h) => '<li>' + fill(h) + '</li>').join('') + '</ol>' + (L().cost ? '<p class="small">+' + L().cost + ' seconds added.</p>' : '') });
+}
+
+// ---------- Progress ----------
+function advance() { S.step++; save(); renderUI(); }
+function giveDigit(i) { S.digits[i] = R.code[i]; save(); return R.code[i]; }
+
+// ---------- Riddles and the code lock ----------
+function riddleData(key) { const q = R.riddles[key], lv = q[S.level]; return { title: q.title, q: lv.q, a: lv.a, choices: lv.choices, hints: lv.hints || q.hints || [] }; }
+function openRiddle(key) {
+  const r = riddleData(key);
+  modal({ title: r.title, ok: 'Close' });
+  riddleKey = key;
+  $('mBody').innerHTML = '<blockquote></blockquote><div id="rHints"></div>';
+  $('mBody').querySelector('blockquote').textContent = r.q;
+  show($('mForm')); show($('mHint'));
+  $('mInput').value = ''; $('mInput').inputMode = 'text'; $('mInput').placeholder = 'Your answer';
+  $('mFeedback').textContent = ''; $('mFeedback').className = 'feedback';
+  renderRiddleExtras(); $('mInput').focus();
+}
+function openCode() {
+  modal({ title: 'The final lock', ok: 'Close' });
+  riddleKey = 'CODE';
+  $('mBody').innerHTML = '<p>Enter the ' + R.code.length + '-digit code, in the order you found the digits.</p>' + (S.digits.length ? '<p><b>Digits found:</b> ' + S.digits.join(' ') + '</p>' : '');
+  show($('mForm')); show($('mHint'), false);
+  $('mInput').value = ''; $('mInput').inputMode = 'numeric'; $('mInput').placeholder = 'Code';
+  $('mChoices').innerHTML = ''; $('mFeedback').textContent = ''; $('mFeedback').className = 'feedback';
+  $('mInput').focus();
+}
+function renderRiddleExtras() {
+  const key = riddleKey, r = riddleData(key), used = S.riddleHints[key] || 0;
+  $('rHints').innerHTML = r.hints.slice(0, used).map((h) => '<p><b>Hint:</b> ' + esc(h) + '</p>').join('');
+  $('mHint').disabled = used >= Math.min(L().hints, r.hints.length);
+  const choices = L().choicesAfter && (S.wrong[key] || 0) >= L().choicesAfter && r.choices;
+  $('mChoices').innerHTML = choices ? r.choices.map((c) => `<button type="button" data-choice="${esc(c)}">${esc(c)}</button>`).join('') : '';
+}
+function answer(text) {
+  if (!text.trim()) return;
+  const key = riddleKey;
+  if (key === 'CODE') {
+    const guess = text.replace(/\D/g, '');
+    if (guess === R.code) { show($('modal'), false); riddleKey = null; return escaped(); }
+    let fb = 'That code does not open the lock.';
+    if (L().codeHelp && guess.length === R.code.length) {
+      const right = [...guess].filter((d, i) => d === R.code[i]).length;
+      fb = right + ' of ' + R.code.length + ' digits are in the right place.';
+    }
+    $('mFeedback').textContent = fb; $('mFeedback').className = 'feedback bad'; $('mInput').select();
+    return;
+  }
+  const r = riddleData(key);
+  if (r.a.some((a) => norm(a) === norm(text))) { show($('modal'), false); riddleKey = null; riddleSolved(key); return; }
+  S.wrong[key] = (S.wrong[key] || 0) + 1; save();
+  $('mFeedback').textContent = 'Not quite. Try again.'; $('mFeedback').className = 'feedback bad';
+  $('mInput').select(); renderRiddleExtras();
+}
+function riddleSolved(key) {
+  const ch = C(), st = T();
+  if (ch.riddle !== key) return;
+  if (ch.kind === 'final') return modal({ title: 'The lock clicks', html: fill(st.solved), ok: 'Enter the code', onOk: openCode });
+  if (ch.useTool) {
+    return modal({ title: 'Solved', html: fill(st.solved), ok: 'Use the ' + item('tool').name, onOk: () => {
+      bagDrop(item('tool').name); advanceWith(st.found, st.foundTitle || 'Look closer');
+    } });
+  }
+  if (ch.kind === 'device') {
+    const d = giveDigit(ch.digit);
+    return advanceWith(fill(st.solved) + digitHtml(d), 'Solved', endAR);
+  }
+  if (ch.digit !== undefined) { const d = giveDigit(ch.digit); return advanceWith(fill(st.solved) + digitHtml(d), 'Solved'); }
+  advanceWith(st.solved, 'Solved');
+}
+const digitHtml = (d) => '<p class="digit">Code digit: <b>' + d + '</b></p>';
+function advanceWith(html, title, after) { advance(); modal({ title, html: fill(html), onOk: after || null }); }
+
+// ---------- Cards ----------
+function handleCard(id) {
+  const idx = CHAIN.findIndex((c) => c && c.card === id);
+  if (idx < 0) return modal({ title: 'Unknown card', html: '<p>That card is not part of this game.</p>' });
+  if (S.step < idx) return modal({ title: 'Not yet', html: '<p>' + fill(R.teasers?.[id] || 'Something is hidden here, but it is not time yet. Follow the clues in order.') + '</p>' });
+  if (S.step > idx) return modal({ title: 'Already done', html: '<p>Nothing more here. You solved this one.</p>' });
+  const ch = C(), st = T();
+  if (ch.kind === 'riddle') return openRiddle(ch.riddle);
+  if (ch.kind === 'final') return modal({ title: st.cardTitle || 'The exit', html: fill(st.found), ok: 'Read the riddle', onOk: () => openRiddle(ch.riddle) });
+  S.cardReady[S.step] = true; save(); renderUI();
+  const nm = item(ch.obj).name;
+  if (S.practice) return modal({ title: 'The ' + nm + ' is here', html: '<p>Practice mode: tap "Practice: pretend I found it".</p>' });
+  modal({ title: 'The ' + nm + ' is here', html: '<p>Point the phone at the floor or surface next to this card, then tap the screen to reveal it. Tap it again to use it.</p>', ok: 'Reveal it', onOk: () => enterAR() });
+}
+
+// ---------- Step actions (tap an AR object, or the practice button) ----------
+function stepAction() {
+  const ch = C(), st = T();
+  if (ch.kind === 'hunt') { bagAdd(item(ch.obj).name); return advanceWith(st.found, 'You found the ' + item(ch.obj).name, endAR); }
+  if (ch.kind === 'collect') { bagAdd(item(ch.obj).name); return advanceWith(st.found, 'You picked up the ' + item(ch.obj).name, endAR); }
+  if (ch.kind === 'use') {
+    bagDrop(item(ch.needs).name); if (ch.gives) bagAdd(item(ch.gives).name);
+    const d = giveDigit(ch.digit);
+    return advanceWith(fill(st.found) + digitHtml(d), 'You used the ' + item(ch.needs).name, endAR);
+  }
+  if (ch.kind === 'device') {
+    S.parts = 0; save(); renderUI();
+    return modal({ title: 'The ' + item(ch.obj).name, html: fill(st.found), ok: 'Read the riddle', onOk: () => openRiddle(ch.riddle) });
+  }
+}
+function partCollected() {
+  S.parts++; save(); renderUI();
+  const n = C().count, p = item('part');
+  if (S.parts < n) { arMsg('You found ' + S.parts + ' of ' + n + ' ' + p.plural + '. Keep looking.'); return; }
+  advanceWith(T(10).found, 'All ' + n + ' ' + p.plural + ' found', endAR);
+}
+
+// ---------- QR scanner ----------
+let stream = null, scanTimer = 0, detector = null, scanCanvas = null;
+async function openScanner() {
+  show($('game'), false); show($('scanner'));
+  $('scanMsg').textContent = 'Point the camera at a card.';
+  show($('practiceCards'), S.practice);
+  grace(5000);
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    $('cam').srcObject = stream; await $('cam').play();
+  } catch (e) {
+    $('scanMsg').textContent = 'The camera could not start. Allow camera access for this site, then try again.';
+    show($('practiceCards')); return;
+  }
+  if (!detector && 'BarcodeDetector' in window) { try { detector = new BarcodeDetector({ formats: ['qr_code'] }); } catch (e) { detector = null; } }
+  scanLoop();
+}
+async function scanLoop() {
+  if (!stream) return;
+  const v = $('cam'); let text = null;
+  try {
+    if (v.readyState >= 2) {
+      if (detector) { const c = await detector.detect(v); if (c.length) text = c[0].rawValue; }
+      else if (window.jsQR) {
+        scanCanvas = scanCanvas || document.createElement('canvas');
+        const w = Math.min(640, v.videoWidth), h = Math.round(v.videoHeight * w / v.videoWidth);
+        scanCanvas.width = w; scanCanvas.height = h;
+        const ctx = scanCanvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(v, 0, 0, w, h);
+        const res = window.jsQR(ctx.getImageData(0, 0, w, h).data, w, h);
+        if (res) text = res.data;
+      }
+    }
+  } catch (e) { detector = null; }
+  if (text) {
+    const pre = CARD_PREFIXES.find((p) => text.startsWith(p));
+    if (pre) { closeScanner(); handleCard(text.slice(pre.length).trim().toUpperCase()); return; }
+    $('scanMsg').textContent = 'That code is not one of the game cards.';
+  }
+  scanTimer = setTimeout(scanLoop, 200);
+}
+function closeScanner() {
+  clearTimeout(scanTimer);
+  if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+  grace(3000);
+  show($('scanner'), false); show($('game')); renderUI();
+}
+
+// ---------- AR (WebXR) ----------
+let renderer, scene, camera, controller, reticle, session = null, refSpace, hitSource = null, ending = false;
+let arStart = 0, cands = [], props = [], placedDone = false;
+const raycaster = new THREE.Raycaster(), tmpM = new THREE.Matrix4();
+const arMsg = (t) => { $('arMsg').textContent = t; };
+
+function initThree() {
+  if (renderer) return;
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(window.devicePixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.xr.enabled = true;
+  renderer.domElement.style.cssText = 'position:fixed;inset:0;display:none';
+  document.body.appendChild(renderer.domElement);
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 40);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 2.2));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(1, 3, 2); scene.add(sun);
+  reticle = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.08, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
+  controller = renderer.xr.getController(0);
+  controller.addEventListener('select', onSelect);
+  scene.add(controller);
+}
+function addProp(spec, pos, role, normal) {
+  const o = makeProp(spec);
+  o.position.copy(pos);
+  if (normal) { o.lookAt(pos.clone().add(normal)); o.userData.wall = true; }
+  o.userData.role = role; o.userData.baseY = pos.y;
+  scene.add(o); props.push(o); return o;
+}
+async function enterAR() {
+  if (S.practice || !arSupported || session) return;
+  initThree();
+  reticle.material.color.set(R.colors.accent);
+  grace(8000);
+  try {
+    session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root: $('app') } });
+  } catch (e) {
+    session = null;
+    return modal({ title: 'AR could not start', html: '<p>Check that Google Play Services for AR is installed and up to date, and that camera access is allowed.</p>' });
+  }
+  arStart = performance.now(); cands = []; placedDone = false;
+  renderer.xr.setReferenceSpaceType('local');
+  await renderer.xr.setSession(session);
+  refSpace = renderer.xr.getReferenceSpace();
+  const viewer = await session.requestReferenceSpace('viewer');
+  hitSource = await session.requestHitTestSource({ space: viewer });
+  session.addEventListener('end', onSessionEnd);
+  document.body.classList.add('in-ar');
+  renderer.domElement.style.display = 'block';
+  show($('game'), false); show($('arHud'));
+  const ch = C();
+  arMsg(['collect', 'device'].includes(ch.kind) ? 'Point at the surface next to the card, then tap the screen.'
+    : ch.where === 'wall' ? 'Point at the walls and move the phone slowly.' : 'Point at the floor and move the phone slowly.');
+  renderer.setAnimationLoop(render);
+}
+function endAR() { if (session && !ending) { ending = true; grace(5000); session.end().catch(() => {}); } }
+function onSessionEnd() {
+  renderer.setAnimationLoop(null);
+  if (hitSource) { hitSource.cancel(); hitSource = null; }
+  for (const o of props) scene.remove(o);
+  props = []; reticle.visible = false; session = null; ending = false;
+  renderer.domElement.style.display = 'none';
+  document.body.classList.remove('in-ar');
+  show($('arHud'), false);
+  if (!$('scanner').classList.contains('hidden')) return;
+  show($('game')); renderUI();
+}
+function render(t, frame) {
+  if (!frame) return;
+  const now = performance.now(), ch = C();
+  const vp = frame.getViewerPose(refSpace);
+  if (hitSource && vp) {
+    const res = frame.getHitTestResults(hitSource);
+    const cam = vp.transform.position;
+    if (res.length) {
+      const m = res[0].getPose(refSpace).transform.matrix;
+      reticle.matrix.fromArray(m);
+      reticle.visible = !placedDone || ['collect', 'device'].includes(ch.kind);
+      const floor = m[5] > 0.85 && m[13] < cam.y - 0.4, wall = Math.abs(m[5]) < 0.3;
+      const want = ch.where === 'wall' ? wall : floor;
+      if (!placedDone && ['hunt', 'use', 'gather'].includes(ch.kind) && (want || (ch.where === 'wall' && floor && (now - arStart) > 15000)))
+        cands.push({ p: new THREE.Vector3(m[12], m[13], m[14]), n: wall ? new THREE.Vector3(m[4], m[5], m[6]) : null });
+    } else reticle.visible = false;
+    if (!placedDone && ['hunt', 'use', 'gather'].includes(ch.kind)) autoPlace(now, cam);
+  }
+  for (const o of props) { if (!o.userData.wall) o.rotation.y += 0.01; o.position.y = o.userData.baseY + (o.userData.wall ? 0 : 0.02) + Math.sin(now / 400) * 0.01; }
+  renderer.render(scene, camera);
+}
+function autoPlace(now, cam) {
+  const secs = (now - arStart) / 1000, ch = C();
+  if (cands.length < 40 || secs < 5) {
+    arMsg(secs > 15 && cands.length < 10 ? 'Still looking. Use good light and point at a patterned floor, rug or wall.' : 'Scanning... keep moving slowly.');
+    return;
+  }
+  const here = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
+  const ok = cands.filter((c) => { const d = Math.hypot(c.p.x - cam.x, c.p.z - cam.z); return d > 0.5 && d < 3.5; });
+  const pool = ok.length ? ok : cands;
+  // Spread items out: each new spot is the one farthest from the player's view and from items already placed.
+  const chosen = [];
+  const n = ch.kind === 'gather' ? ch.count : 1;
+  for (let i = 0; i < n; i++) {
+    let best = pool[0], bestD = -1;
+    for (const c of pool) {
+      const d = Math.min(c.p.distanceTo(here), ...chosen.map((x) => x.p.distanceTo(c.p) * 1.5));
+      if (d > bestD) { best = c; bestD = d; }
+    }
+    chosen.push(best);
+  }
+  const spec = item(ch.obj);
+  for (const c of chosen) addProp(spec, c.p, ch.kind === 'gather' ? 'part' : 'step', c.n);
+  placedDone = true;
+  arMsg(ch.kind === 'gather' ? n + ' ' + spec.plural + ' are hidden around the room. Find and tap them all.'
+    : ch.kind === 'use' ? 'Something appeared nearby. Look around and tap it.' : 'Something glinted nearby. Look around and tap it.');
+}
+function onSelect() {
+  if (modalOpen() || !session) return;
+  tmpM.identity().extractRotation(controller.matrixWorld);
+  raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+  raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tmpM);
+  const hit = raycaster.intersectObjects(props.map((o) => o.userData.hb), false)[0];
+  const ch = C();
+  if (hit) {
+    const o = hit.object.parent;
+    if (o.userData.role === 'part') { scene.remove(o); props = props.filter((p) => p !== o); return partCollected(); }
+    return stepAction();
+  }
+  if (['collect', 'device'].includes(ch.kind) && !placedDone && reticle.visible) {
+    addProp(item(ch.obj), new THREE.Vector3().setFromMatrixPosition(reticle.matrix), 'step');
+    placedDone = true;
+    arMsg('There it is! Tap the ' + item(ch.obj).name + '.');
+  }
+}
+
+// ---------- Finish ----------
+function escaped() { finish('escaped'); }
+function finish(how) {
+  if (!S || S.finished) return;
+  S.finished = how; S.finishedAt = Date.now(); save(); endAR(); renderUI();
+  const hints = Object.values(S.hintsUsed).reduce((a, b) => a + b, 0) + Object.values(S.riddleHints).reduce((a, b) => a + b, 0);
+  const rows = [['Room', R.title], ['Team', S.team || '-'], ['Level', L().name], ['Time used', fmt(elapsed())], ['Hints used', hints],
+    ['Time added for hints', fmt(S.penalty)], ['Status', S.compromised ? 'COMPROMISED (' + S.reasons.join('; ') + ')' : 'Fair play'], ['Mode', S.practice ? 'Practice (no AR)' : 'AR']];
+  const win = how === 'escaped';
+  modal({ title: win ? 'You escaped!' : 'Time is up', html: '<p>' + fill(win ? R.ending : R.timeup) + '</p><table class="results"></table>', ok: 'New game',
+    onOk: () => { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} location.reload(); } });
+  const tb = document.querySelector('#mBody table');
+  for (const [k, v] of rows) { const tr = tb.insertRow(); tr.insertCell().textContent = k; tr.insertCell().textContent = v; }
+}
+
+// ---------- Back button: never leave the game ----------
+let guarded = false;
+const guard = () => { try { history.pushState({ ver: 1 }, ''); guarded = true; } catch (e) {} };
+document.addEventListener('pointerdown', () => { if (S && !guarded) guard(); }, true); // Chrome skips entries added without a tap
+window.addEventListener('popstate', () => {
+  guarded = false;
+  if (!S) return;
+  grace(1500);
+  if (modalOpen() && riddleKey) { show($('modal'), false); riddleKey = null; }
+  else if (modalOpen() && !S.finished) closeModal();
+  else if (!$('scanner').classList.contains('hidden')) closeScanner();
+  else if (session) endAR();
+  guard();
+});
+
+// ---------- Start ----------
+function startGame(resume) {
+  if (!resume) S = fresh($('team').value.trim(), chosenLevel, chosenRoom, forcePractice || !arSupported);
+  R = roomById(S.room); applyTheme(R);
+  $('gameRoom').textContent = R.title;
+  show($('start'), false); show($('game')); renderUI(); tick();
+  guard(); guard();
+  if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  if (!resume) modal({ title: R.title, html: '<p>' + esc(R.intro) + '</p><p>You have <b>' + L().minutes + ' minutes</b>. Stay in the game until you escape.</p>' + (S.practice ? '<p class="small">Practice mode: this device has no AR, so you can tap through the AR steps.</p>' : '') });
+}
+
+async function init() {
+  if (navigator.xr) { try { arSupported = await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { arSupported = false; } }
+  $('arSupport').textContent = arSupported ? 'AR is ready on this device.' :
+    (window.isSecureContext ? 'AR is not available on this device or browser, so the game will run in practice mode. Use Chrome on an ARCore Android phone for AR.' : 'This page must be opened over HTTPS for the camera and AR to work.');
+  const saved = load();
+  if (saved && !saved.finished && roomById(saved.room)) {
+    const gap = Date.now() - (saved.lastSeen || 0);
+    show($('resumeBtn'));
+    $('resumeBtn').textContent = 'Resume saved game: ' + roomById(saved.room).title;
+    $('resumeBtn').onclick = () => { S = saved; startGame(true); if (gap > RELOAD_LIMIT_MS) compromise('page closed for ' + Math.round(gap / 1000) + ' s'); };
+  }
+  if (params.get('room') && roomById(params.get('room'))) chosenRoom = params.get('room');
+  renderStart();
+  $('practiceCards').innerHTML = CARDS.map((c) => `<button type="button" data-card="${c}">${c}</button>`).join('');
+}
+
+// ---------- Events ----------
+$('levels').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; chosenLevel = b.dataset.level; renderStart(); });
+$('rooms').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; chosenRoom = b.dataset.room; renderStart(); });
+$('startBtn').addEventListener('click', () => { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} startGame(false); });
+$('arBtn').addEventListener('click', enterAR);
+$('scanBtn').addEventListener('click', openScanner);
+$('hintBtn').addEventListener('click', stepHint);
+$('arHint').addEventListener('click', stepHint);
+$('arExit').addEventListener('click', endAR);
+$('scanClose').addEventListener('click', closeScanner);
+$('practiceBtn').addEventListener('click', () => {
+  if (C().kind === 'gather') { while (C().kind === 'gather') partCollected(); return; }
+  stepAction();
+});
+$('practiceCards').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; closeScanner(); handleCard(b.dataset.card); });
+$('mOk').addEventListener('click', closeModal);
+$('mHint').addEventListener('click', () => {
+  const key = riddleKey; if (!key || key === 'CODE') return;
+  if (spendHint(riddleData(key).hints, S.riddleHints, key)) renderRiddleExtras();
+});
+$('mForm').addEventListener('submit', (e) => { e.preventDefault(); answer($('mInput').value); });
+$('mChoices').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) answer(b.dataset.choice); });
+$('app').addEventListener('beforexrselect', (e) => { if (e.target.closest('button, input, .modal, .hud')) e.preventDefault(); });
+
+init();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
