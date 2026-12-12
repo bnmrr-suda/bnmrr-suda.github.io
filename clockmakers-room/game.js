@@ -427,10 +427,29 @@ function finish(how) {
   for (const [k, v] of rows) { const tr = tb.insertRow(); tr.insertCell().textContent = k; tr.insertCell().textContent = v; }
 }
 
+// ---------- Back button: never leave the game ----------
+// Each time the phone's back button is pressed we step back inside the game
+// (close a dialog, the scanner or AR) and put a guard entry back in the history.
+let guarded = false;
+const guard = () => { try { history.pushState({ clockroom: 1 }, ''); guarded = true; } catch (e) {} };
+// Chrome skips history entries added without a tap, so re-arm the guard on the next tap too.
+document.addEventListener('pointerdown', () => { if (S && !guarded) guard(); }, true);
+window.addEventListener('popstate', () => {
+  guarded = false;
+  if (!S) return;
+  grace(1500);
+  if (modalOpen() && !riddleKey && !S.finished) closeModal();
+  else if (modalOpen() && riddleKey) { show($('modal'), false); riddleKey = null; }
+  else if (!$('scanner').classList.contains('hidden')) closeScanner();
+  else if (session) endAR();
+  guard();
+});
+
 // ---------- Start ----------
 function startGame(resume) {
   if (!resume) S = fresh($('team').value.trim(), chosenLevel, forcePractice || !arSupported);
   show($('start'), false); show($('game')); renderUI(); tick();
+  guard(); guard();
   if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
   if (!resume) modal({ title: 'The clock is ticking', html: '<p>You have ' + L().minutes + ' minutes. Stay in the game until you escape.</p>' + (S.practice ? '<p class="small">Practice mode: this device has no AR, so you can tap through the AR steps.</p>' : '') });
 }

@@ -1,6 +1,6 @@
 // Stores every game file on the phone at first visit, so the game then runs with no internet.
 // Online, it still fetches fresh files first so updates reach players.
-const CACHE = 'clockroom-v2';
+const CACHE = 'clockroom-v3';
 const FILES = ['./', 'index.html', 'game.js', 'style.css', 'manifest.webmanifest', 'lib/three.module.min.js', 'lib/jsQR.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
