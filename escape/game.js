@@ -487,6 +487,10 @@ window.addEventListener('popstate', () => {
 
 // ---------- Admin password, pause and host mode ----------
 const ADMIN_KEY = 'ver-admin-hash';
+// Opened from the Android app: it passes its admin password hash in the URL fragment, so pause uses the same password,
+// and host tools live in the app.
+(() => { const m = /[#&]ah=([0-9a-f]{64})/.exec(location.hash); if (m) { try { localStorage.setItem(ADMIN_KEY, m[1]); } catch (e) {} history.replaceState(history.state, '', location.pathname + location.search); } })();
+if (params.has('app')) { const hb = document.getElementById('hostBtn'); if (hb) hb.style.display = 'none'; }
 async function hash(text) {
   try { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('ver:' + text)); return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join(''); }
   catch (e) { return 'plain:' + text; }
@@ -601,6 +605,7 @@ $('practiceCards').addEventListener('click', (e) => { const b = e.target.closest
 $('mOk').addEventListener('click', closeModal);
 $('pauseBtn').addEventListener('click', pauseGame);
 $('hostBtn').addEventListener('click', openHost);
+window.VER_EXPORT = { cardsHtml, answersHtml };
 $('hostBack').addEventListener('click', () => { show($('host'), false); show($('start')); });
 $('hostPw').addEventListener('click', changePassword);
 $('hostCards').addEventListener('click', () => printHtml(cardsHtml()));
