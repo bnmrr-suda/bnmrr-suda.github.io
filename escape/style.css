@@ -102,3 +102,5 @@ body.in-ar>canvas{z-index:0}
 body.in-ar #app{position:relative;z-index:1}
 body.in-ar.nocam{background:#1a1a22}
 .arDebug{align-self:center;margin:0 0 6px;padding:4px 8px;border-radius:8px;background:#000a;color:#9f9;font:11px/1.35 ui-monospace,monospace;max-width:100%}
+body.cam-through,body.cam-through #app,body.cam-through #scanner,body.cam-through .camWrap{background:transparent!important}
+body.cam-through #scanMsg{background:#000a;border-radius:10px;padding:6px 10px}

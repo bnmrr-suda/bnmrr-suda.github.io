@@ -306,6 +306,12 @@ async function openScanner() {
   $('scanMsg').textContent = 'Point the camera at a card.';
   show($('practiceCards'), S.practice);
   grace(5000);
+  if (!S.practice && arMode() === 'native') { // the app reads the cards from its own AR camera, so the room scan stays valid
+    if (!nativeOn()) { if (!window.VERNative.startAR()) { $('scanMsg').textContent = 'The camera could not start.'; return; } nativeRunning = true; }
+    document.body.classList.add('cam-through'); show($('cam'), false);
+    window.VERNative.showAR(true); window.VERNative.scanQR(true);
+    return;
+  }
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
     $('cam').srcObject = stream; await $('cam').play();
@@ -340,8 +346,18 @@ async function scanLoop() {
   }
   scanTimer = setTimeout(scanLoop, 200);
 }
+window.__verNativeQR = (text) => {
+  if ($('scanner').classList.contains('hidden')) return;
+  const pre = CARD_PREFIXES.find((p) => text.startsWith(p));
+  if (pre) { closeScanner(); handleCard(text.slice(pre.length).trim().toUpperCase()); return; }
+  $('scanMsg').textContent = 'That code is not one of the game cards.';
+};
 function closeScanner() {
   clearTimeout(scanTimer);
+  if (document.body.classList.contains('cam-through')) {
+    document.body.classList.remove('cam-through'); show($('cam'), true);
+    try { window.VERNative.scanQR(false); if (!session) window.VERNative.showAR(false); } catch (e) {}
+  }
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
   grace(3000);
   show($('scanner'), false); show($('game')); renderUI();
@@ -429,6 +445,8 @@ function render(t, frame) { // WebXR frame
 // One frame of game AR, whatever drives it (WebXR, the Android app's ARCore, or look-around mode).
 function arStep(now, cam, m, tracking) {
   const ch = C();
+  if (scan) { if (tracking) scanStep(cam, m); reticle.visible = false; renderer.render(scene, camera); return; }
+  if (session && session.alt === 'native' && tracking) distanceHint(now, cam);
   if (tracking) {
     if (m) {
       reticle.matrix.fromArray(m);
@@ -606,11 +624,113 @@ function lookFrame() {
 async function enterNative() {
   initThree();
   grace(8000);
-  if (!window.VERNative.startAR()) { let why = ''; try { why = window.VERNative.lastError ? window.VERNative.lastError() : ''; } catch (e) {} return modal({ title: 'AR could not start', html: '<p>Check that Google Play Services for AR is installed and that camera access is allowed, then try again.</p>' + (why ? '<p class="small">' + esc(why) + '</p>' : '') }); }
+  if (!nativeOn() && !window.VERNative.startAR()) { let why = ''; try { why = window.VERNative.lastError ? window.VERNative.lastError() : ''; } catch (e) {} return modal({ title: 'AR could not start', html: '<p>Check that Google Play Services for AR is installed and that camera access is allowed, then try again.</p>' + (why ? '<p class="small">' + esc(why) + '</p>' : '') }); }
   camera.matrixAutoUpdate = false; camera.matrixWorldAutoUpdate = false;
   Object.assign(dbg, { frames: 0, tracked: 0, hits: 0, virt: 0, native: 'starting', since: 0, floorY: null });
   setTimeout(() => { if (session && session.alt === 'native' && !dbg.frames) { dbg.native = 'no camera frames from the app yet'; showDebug(); } }, 3000);
-  startAltSession('native', () => { show($('arDebug'), false); show($('arSwitch'), false); try { window.VERNative.stopAR(); } catch (e) {} camera.matrixAutoUpdate = true; camera.matrixWorldAutoUpdate = true; });
+  nativeRunning = true;
+  startAltSession('native', () => { scan = null; show($('arDebug'), false); show($('arSwitch'), false); show($('arDone'), false); clearScanDots();
+    try { window.VERNative.showAR(false); } catch (e) {} camera.matrixAutoUpdate = true; camera.matrixWorldAutoUpdate = true; });
+  try { window.VERNative.showAR(true); } catch (e) {}
+  if (!layoutValid()) startScan(); else placeFromLayout();
+}
+// The app keeps ARCore running for the whole game, so positions found in the room scan stay valid between clues.
+let nativeRunning = false;
+const nativeOn = () => { try { return nativeRunning && window.VERNative.running(); } catch (e) { return false; } };
+const nativeSid = () => { try { return window.VERNative.sessionId(); } catch (e) { return ''; } };
+const layoutValid = () => !!(S.layout && S.layout.sid && S.layout.sid === nativeSid());
+function nativeStop() { nativeRunning = false; try { if (window.VERNative) window.VERNative.stopAR(); } catch (e) {} }
+
+// ---------- Room scan (Android app) ----------
+// The players walk the phone around the room once. Floor and wall points found by ARCore are kept on a 50 cm grid,
+// and every AR item of the game is then hidden across those points, well spread out.
+const SCAN_FLOOR = 18, SCAN_WALL = 4;
+let scan = null, scanDots = [];
+function startScan() {
+  scan = { t0: Date.now(), floor: new Map(), wall: new Map(), origin: null };
+  placedDone = true; // no normal placement while scanning
+  arMsg('Room scan: walk slowly around the room, pointing the phone at the floor, then at the walls. The bar fills as the room is mapped.');
+  showScan();
+}
+function clearScanDots() { for (const d of scanDots) scene.remove(d); scanDots = []; }
+function scanStep(cam, m) {
+  if (!scan.origin) scan.origin = { x: cam.x, z: cam.z };
+  if (!m) return;
+  const floor = m[5] > 0.85 && m[13] < cam.y - 0.4, wall = Math.abs(m[5]) < 0.3;
+  if (!floor && !wall) return;
+  const x = m[12], y = m[13], z = m[14], key = Math.round(x * 2) + ',' + Math.round(z * 2) + (wall ? ',' + Math.round(y * 2) : '');
+  const map = floor ? scan.floor : scan.wall;
+  if (map.has(key)) return;
+  map.set(key, { p: [x, y, z], n: wall ? [m[4], m[5], m[6]] : null });
+  const dot = new THREE.Mesh(new THREE.CircleGeometry(0.05, 16), new THREE.MeshBasicMaterial({ color: R.colors.accent, transparent: true, opacity: 0.8 }));
+  dot.position.set(x, y + (floor ? 0.01 : 0), z);
+  if (floor) dot.rotation.x = -Math.PI / 2; else dot.lookAt(new THREE.Vector3(x + m[4], y + m[5], z + m[6]));
+  scene.add(dot); scanDots.push(dot);
+  showScan();
+}
+function scanProgress() { return Math.min(1, scan.floor.size / SCAN_FLOOR) * 0.75 + Math.min(1, scan.wall.size / SCAN_WALL) * 0.25; }
+function showScan() {
+  if (!scan) return;
+  const pc = Math.round(scanProgress() * 100), secs = (Date.now() - scan.t0) / 1000;
+  const enough = pc >= 100 || (scan.floor.size >= 6 && secs > 40);
+  arMsg((pc >= 100 ? 'Room mapped! ' : 'Room scan: walk slowly around the room, pointing at the floor, then at the walls. ') +
+    `${pc}% (floor ${Math.min(scan.floor.size, SCAN_FLOOR)}/${SCAN_FLOOR}, walls ${Math.min(scan.wall.size, SCAN_WALL)}/${SCAN_WALL})`);
+  const b = $('arDone'); show(b, enough || secs > 60);
+  b.textContent = enough ? 'Start the game' : 'Skip the scan';
+}
+function finishScan() {
+  const secs = (Date.now() - scan.t0) / 1000;
+  S.pausedTotal = (S.pausedTotal || 0) + secs * 1000; // the scan does not use up game time
+  if (scan.floor.size >= 3) S.layout = makeLayout(scan); else S.layout = null;
+  scan = null; clearScanDots(); save(); tick();
+  placedDone = false; cands = []; arStart = performance.now();
+  placeFromLayout();
+}
+// Farthest-point spreading: each new spot is as far as possible from the start point and from spots already used.
+function makeLayout(sc) {
+  const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+  const floor = [...sc.floor.values()], wall = [...sc.wall.values()], used = [];
+  const o = new THREE.Vector3(sc.origin.x, 0, sc.origin.z);
+  function pick(pool) {
+    let best = null, bestD = -1;
+    for (const c of pool) {
+      const p = V(c.p); if (used.some((u) => u === c)) continue;
+      const flat = new THREE.Vector3(p.x, 0, p.z);
+      const d = Math.min(flat.distanceTo(o) * 0.8, ...used.map((u) => V(u.p).distanceTo(p)));
+      if (d > bestD) { best = c; bestD = d; }
+    }
+    if (best) used.push(best);
+    return best || pool[0];
+  }
+  const L = { sid: nativeSid(), start: pick(floor), container: pick(floor), wallObj: wall.length ? pick(wall) : pick(floor), parts: [pick(floor), pick(floor), pick(floor)], bonus: [] };
+  for (let i = 0; i < 6; i++) L.bonus.push(i % 2 && wall.length >= 3 ? pick(wall) : pick(floor));
+  return L;
+}
+function spotOf(key, i) { const L = S.layout; const c = i == null ? L[key] : L[key][i]; return c && { p: new THREE.Vector3(...c.p), n: c.n ? new THREE.Vector3(...c.n) : null }; }
+function placeFromLayout() {
+  const ch = C();
+  if (!S.layout) { placedDone = false; return; } // scan skipped: fall back to finding surfaces as before
+  if (['hunt', 'use', 'gather'].includes(ch.kind)) {
+    if (ch.kind === 'gather') { for (let i = S.parts; i < ch.count; i++) { const s = spotOf('parts', i); addProp(item('part'), s.p, 'part', s.n); } }
+    else { const s = spotOf(ch.kind === 'hunt' ? 'start' : ch.obj); addProp(item(ch.obj), s.p, 'step', s.n); }
+    placedDone = true;
+    arMsg(ch.kind === 'gather' ? 'Three ' + item('part').plural + ' are hidden around the room. Walk around and find them.' : 'Something is hidden somewhere in the room. Walk around and look for it.');
+  } else placedDone = false; // card steps: tap to reveal next to the card, as before
+  let n = 0;
+  for (const i of bonusAvail()) { const s = spotOf('bonus', i); if (!s) continue; const o = addProp(R.bonus[i], s.p, 'bonus', s.n); o.userData.bonus = i; o.scale.multiplyScalar(0.8); n++; }
+  if (n && ['hunt', 'use', 'gather'].includes(ch.kind)) arMsg($('arMsg').textContent + ' Bonus treasure is hidden around the room too!');
+}
+// Warmer / colder: how far the nearest thing to find is.
+let lastNear = 0, lastDist = null;
+function distanceHint(now, cam) {
+  if (scan || !S.layout || now - lastNear < 700 || modalOpen()) return;
+  const ch = C(); if (!['hunt', 'use', 'gather'].includes(ch.kind)) return;
+  lastNear = now;
+  const targets = props.filter((o) => o.userData.role === 'step' || o.userData.role === 'part'); if (!targets.length) return;
+  const d = Math.min(...targets.map((o) => Math.hypot(o.position.x - cam.x, o.position.z - cam.z)));
+  const trend = lastDist == null ? '' : d < lastDist - 0.15 ? 'Warmer! ' : d > lastDist + 0.15 ? 'Colder... ' : '';
+  lastDist = d;
+  arMsg(trend + (d < 1 ? 'It is very close. Look down and around you.' : 'It is about ' + d.toFixed(1) + ' m away.'));
 }
 // Status shown on screen in the app's AR view, so a tester can report what the phone sees.
 const dbg = { frames: 0, tracked: 0, hits: 0, virt: 0, native: '', since: 0, floorY: null };
@@ -654,7 +774,7 @@ const nativeLock = (on) => { if (on) pinGraceUntil = Date.now() + 30000; try { i
 function escaped() { finish('escaped'); }
 function finish(how) {
   if (!S || S.finished) return;
-  S.finished = how; S.finishedAt = Date.now(); save(); endAR(); renderUI(); nativeLock(false);
+  S.finished = how; S.finishedAt = Date.now(); save(); endAR(); renderUI(); nativeLock(false); nativeStop();
   const hints = Object.values(S.hintsUsed).reduce((a, b) => a + b, 0) + Object.values(S.riddleHints).reduce((a, b) => a + b, 0);
   const rows = [['Room', R.title], ['Team', S.team || '-'], ['Level', L().name], ['Time used', fmt(elapsed())], ['Hints used', hints],
     ['Time added for hints', fmt(S.penalty)],
@@ -770,7 +890,7 @@ function startGame(resume) {
   guard(); guard();
   if (!S.practice) nativeLock(true);
   if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
-  if (!resume) modal({ title: R.title, html: '<p>' + esc(R.intro) + '</p><p>You have <b>' + L().minutes + ' minutes</b>. Stay in the game until you escape.</p>' + (S.practice ? '<p class="small">Practice mode: you can tap through the AR steps.</p>' : arMode() === 'look' ? '<p class="small">Look-around mode: this browser has no AR, so the camera shows your room and the clues float around you. Turn slowly to find them.</p>' : '') });
+  if (!resume) modal({ title: R.title, html: '<p>' + esc(R.intro) + '</p><p>You have <b>' + L().minutes + ' minutes</b>. Stay in the game until you escape.</p>' + (S.practice ? '<p class="small">Practice mode: you can tap through the AR steps.</p>' : arMode() === 'native' ? '<p class="small">First, a quick room scan: walk around with the phone so the game can hide things all over the room. The scan does not use up game time.</p>' : arMode() === 'look' ? '<p class="small">Look-around mode: this browser has no AR, so the camera shows your room and the clues float around you. Turn slowly to find them.</p>' : '') , onOk: () => { if (arMode() === 'native' && S.step === 1) enterAR(); } });
 }
 
 async function init() {
@@ -798,7 +918,8 @@ $('scanBtn').addEventListener('click', openScanner);
 $('hintBtn').addEventListener('click', stepHint);
 $('arHint').addEventListener('click', stepHint);
 $('arExit').addEventListener('click', endAR);
-$('arSwitch').addEventListener('click', () => { S.lookOnly = true; save(); endAR(); setTimeout(enterAR, 700); });
+$('arSwitch').addEventListener('click', () => { S.lookOnly = true; save(); endAR(); nativeStop(); setTimeout(enterAR, 700); });
+$('arDone').addEventListener('click', () => { if (scan) finishScan(); });
 $('scanClose').addEventListener('click', closeScanner);
 $('practiceBtn').addEventListener('click', () => {
   if (C().kind === 'gather') { while (C().kind === 'gather') partCollected(); return; }
