@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<video id="lookVideo" class="hidden" playsinline muted autoplay></video>
 <div id="app">
 
   <section id="start" class="screen">
@@ -53,12 +54,14 @@
       <button id="scanBtn" class="big alt">Scan a card</button>
       <button id="hintBtn" class="ghost">Get a hint</button>
       <button id="practiceBtn" class="ghost hidden">Practice: pretend I found it</button>
+      <button id="bonusPractice" class="ghost hidden">Practice: pretend I found a bonus item</button>
       <button id="pauseBtn" class="ghost">Pause (admin)</button>
     </div>
     <div class="bag">
       <p class="small">Your bag</p>
       <div id="bag" class="bagItems"></div>
       <p id="digits" class="digits"></p>
+      <p id="bonusLine" class="digits"></p>
     </div>
     <p id="log" class="small"></p>
   </section>
@@ -124,6 +127,7 @@
 <script src="rooms/arctic.js"></script>
 <script src="rooms/detective.js"></script>
 <script src="rooms/candy.js"></script>
+<script src="rooms/bonus.js"></script>
 <script type="importmap">{"imports":{"three":"./lib/three.module.min.js"}}</script>
 <script type="module" src="game.js"></script>
 </body>

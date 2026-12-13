@@ -51,13 +51,13 @@ const roomById = (id) => ROOMS.find((r) => r.id === id) || ROOMS[0];
 function fresh(team, level, room, practice) {
   return { team, level, room, practice, startedAt: Date.now(), lastSeen: Date.now(), step: 1, penalty: 0,
            hintsUsed: {}, riddleHints: {}, wrong: {}, bag: [], digits: [], cardReady: {}, parts: 0,
-           compromised: false, reasons: [], warnings: 0, finished: null, finishedAt: 0, pausedAt: 0, pausedTotal: 0 };
+           compromised: false, reasons: [], warnings: 0, finished: null, finishedAt: 0, pausedAt: 0, pausedTotal: 0, bonus: [], tokens: 0, bonusTime: 0 };
 }
 function save() { if (!S) return; S.lastSeen = Date.now(); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) {} }
 function load() { try { return JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (e) { return null; } }
 const running = () => S && !S.finished;
 const L = () => LEVELS[S.level];
-const elapsed = () => ((S.finishedAt || S.pausedAt || Date.now()) - S.startedAt - (S.pausedTotal || 0)) / 1000 + S.penalty;
+const elapsed = () => ((S.finishedAt || S.pausedAt || Date.now()) - S.startedAt - (S.pausedTotal || 0)) / 1000 + S.penalty - (S.bonusTime || 0);
 const remaining = () => L().minutes * 60 - elapsed();
 const C = () => CHAIN[S.step];
 const T = (n = S.step) => R.steps[n];
@@ -100,7 +100,7 @@ function compromise(reason) {
 }
 document.addEventListener('visibilitychange', () => {
   if (!running() || S.pausedAt) { hiddenAt = 0; return; }
-  if (document.hidden) { if (!session) hiddenAt = Date.now(); save(); return; } // Chrome ends AR if the app is left
+  if (document.hidden) { if (!session || session.alt) hiddenAt = Date.now(); save(); return; } // Chrome ends AR if the app is left
   if (!hiddenAt) return;
   const gone = Date.now() - hiddenAt, startedInGrace = hiddenAt < graceUntil;
   hiddenAt = 0;
@@ -134,11 +134,14 @@ function renderUI() {
   for (const t of things) { const s = document.createElement('span'); s.textContent = t; bag.appendChild(s); }
   $('digits').textContent = S.digits.length ? 'Code digits found: ' + S.digits.join(' ') : '';
   const arStep = ['hunt', 'use', 'gather'].includes(ch.kind) || (['collect', 'device'].includes(ch.kind) && S.cardReady[S.step]);
-  $('arBtn').disabled = !arStep || S.practice || S.finished;
+  $('arBtn').disabled = !arStep || S.practice || !!S.finished;
   $('arBtn').textContent = S.practice ? 'AR not available here' : (arStep ? (['collect', 'device'].includes(ch.kind) ? 'Reveal the ' + item(ch.obj).name : 'Look around in AR') : 'Find and scan a card');
   show($('practiceBtn'), S.practice && arStep && !S.finished);
   $('scanBtn').disabled = !!S.finished;
   $('hintBtn').disabled = !!S.finished;
+  const bl = R.bonus || [];
+  $('bonusLine').textContent = bl.length ? 'Bonus items: ' + S.bonus.length + ' of ' + bl.length + (S.tokens ? ' · hint tokens: ' + S.tokens : '') : '';
+  show($('bonusPractice'), S.practice && !S.finished && bonusAvail().length > 0);
   $('log').textContent = S.warnings ? 'Short exits noticed: ' + S.warnings : '';
 }
 function tick() {
@@ -151,13 +154,16 @@ setInterval(tick, 1000);
 
 function spendHint(list, usedMap, key) {
   const used = usedMap[key] || 0, max = Math.min(L().hints, list.length);
-  if (used >= max) return false;
+  if (used >= max) {
+    if (!S.tokens || used >= list.length) return false;
+    S.tokens--; usedMap[key] = used + 1; save(); renderUI(); return true; // bonus hint token: free extra hint
+  }
   usedMap[key] = used + 1; S.penalty += L().cost; save(); tick(); return true;
 }
 function stepHint() {
   const list = T().hints || [];
   if (!spendHint(list, S.hintsUsed, S.step)) return modal({ title: 'No hints left', html: '<p>You have used every hint for this clue at this level.</p>' });
-  const n = S.hintsUsed[S.step], max = Math.min(L().hints, list.length);
+  const n = S.hintsUsed[S.step], max = Math.max(n, Math.min(L().hints, list.length));
   modal({ title: 'Hint ' + n + ' of ' + max, html: '<ol>' + list.slice(0, n).map((h) => '<li>' + fill(h) + '</li>').join('') + '</ol>' + (L().cost ? '<p class="small">+' + L().cost + ' seconds added.</p>' : '') });
 }
 
@@ -271,6 +277,24 @@ function partCollected() {
   advanceWith(T(10).found, 'All ' + n + ' ' + p.plural + ' found', endAR);
 }
 
+// ---------- Bonus items ----------
+const REWARD = {
+  star: ['Treasure star!', 'A bonus point for your team.'],
+  time: ['Time bonus!', 'One minute back on the clock.'],
+  hint: ['Hint token!', 'Use it for one extra hint on any clue, at no time cost.'],
+};
+function bonusAvail() { return (R.bonus || []).map((b, i) => i).filter((i) => !S.bonus.includes(i) && S.step >= R.bonus[i].from); }
+function collectBonus(i) {
+  if (S.bonus.includes(i)) return;
+  const b = R.bonus[i]; S.bonus.push(i);
+  if (b.reward === 'time') S.bonusTime = (S.bonusTime || 0) + 60;
+  if (b.reward === 'hint') S.tokens = (S.tokens || 0) + 1;
+  save(); renderUI(); tick();
+  const [t, d] = REWARD[b.reward];
+  const msg = 'Bonus: the ' + b.name + '! ' + t + ' ' + d;
+  if (session) arMsg(msg); else modal({ title: 'Bonus: the ' + b.name, html: '<p><b>' + t + '</b> ' + d + '</p><p class="small">' + S.bonus.length + ' of ' + R.bonus.length + ' bonus items found.</p>' });
+}
+
 // ---------- QR scanner ----------
 let stream = null, scanTimer = 0, detector = null, scanCanvas = null;
 async function openScanner() {
@@ -351,7 +375,10 @@ function addProp(spec, pos, role, normal) {
   scene.add(o); props.push(o); return o;
 }
 async function enterAR() {
-  if (S.practice || !arSupported || session) return;
+  if (S.practice || session) return;
+  const mode = arMode();
+  if (mode === 'native') return enterNative();
+  if (mode === 'look') return enterLook();
   initThree();
   reticle.material.color.set(R.colors.accent);
   grace(8000);
@@ -388,15 +415,18 @@ function onSessionEnd() {
   if (!$('scanner').classList.contains('hidden')) return;
   show($('game')); renderUI();
 }
-function render(t, frame) {
+function render(t, frame) { // WebXR frame
   if (!frame) return;
-  const now = performance.now(), ch = C();
   const vp = frame.getViewerPose(refSpace);
-  if (hitSource && vp) {
-    const res = frame.getHitTestResults(hitSource);
-    const cam = vp.transform.position;
-    if (res.length) {
-      const m = res[0].getPose(refSpace).transform.matrix;
+  let m = null, cam = null;
+  if (hitSource && vp) { cam = vp.transform.position; const res = frame.getHitTestResults(hitSource); if (res.length) m = res[0].getPose(refSpace).transform.matrix; }
+  arStep(performance.now(), cam, m, !!(hitSource && vp));
+}
+// One frame of game AR, whatever drives it (WebXR, the Android app's ARCore, or look-around mode).
+function arStep(now, cam, m, tracking) {
+  const ch = C();
+  if (tracking) {
+    if (m) {
       reticle.matrix.fromArray(m);
       reticle.visible = !placedDone || ['collect', 'device'].includes(ch.kind);
       const floor = m[5] > 0.85 && m[13] < cam.y - 0.4, wall = Math.abs(m[5]) < 0.3;
@@ -431,19 +461,36 @@ function autoPlace(now, cam) {
   }
   const spec = item(ch.obj);
   for (const c of chosen) addProp(spec, c.p, ch.kind === 'gather' ? 'part' : 'step', c.n);
+  // Up to two bonus items, hidden well away from everything else.
+  let bonusPlaced = 0;
+  for (const i of bonusAvail().slice(0, 2)) {
+    let best = null, bestD = 0.6;
+    for (const c of pool) {
+      const d = Math.min(c.p.distanceTo(here) * 0.7, ...chosen.map((x) => x.p.distanceTo(c.p)));
+      if (d > bestD) { best = c; bestD = d; }
+    }
+    if (!best) break;
+    const o = addProp(R.bonus[i], best.p, 'bonus', best.n); o.userData.bonus = i; o.scale.multiplyScalar(0.8);
+    chosen.push(best); bonusPlaced++;
+  }
   placedDone = true;
   arMsg(ch.kind === 'gather' ? n + ' ' + spec.plural + ' are hidden around the room. Find and tap them all.'
     : ch.kind === 'use' ? 'Something appeared nearby. Look around and tap it.' : 'Something glinted nearby. Look around and tap it.');
+  if (bonusPlaced) arMsg($('arMsg').textContent + ' Bonus treasure is hidden here too!');
 }
 function onSelect() {
   if (modalOpen() || !session) return;
   tmpM.identity().extractRotation(controller.matrixWorld);
   raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
   raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tmpM);
+  tapRay();
+}
+function tapRay() {
   const hit = raycaster.intersectObjects(props.map((o) => o.userData.hb), false)[0];
   const ch = C();
   if (hit) {
     const o = hit.object.parent;
+    if (o.userData.role === 'bonus') { scene.remove(o); props = props.filter((p) => p !== o); return collectBonus(o.userData.bonus); }
     if (o.userData.role === 'part') { scene.remove(o); props = props.filter((p) => p !== o); return partCollected(); }
     return stepAction();
   }
@@ -454,14 +501,134 @@ function onSelect() {
   }
 }
 
+// ---------- AR without WebXR: look-around mode (iPhone, other browsers) and the Android app's ARCore ----------
+// Both use a stand-in session object so the rest of the game treats them like a WebXR session.
+const hasNative = () => !!(window.VERNative && window.VERNative.arAvailable && window.VERNative.arAvailable());
+function arMode() { return S.practice ? 'practice' : arSupported ? 'ar' : hasNative() ? 'native' : 'look'; }
+function startAltSession(kind, cleanup) {
+  arStart = performance.now(); cands = []; placedDone = false;
+  session = { alt: kind, end: () => { cleanup(); setTimeout(onSessionEnd, 0); return Promise.resolve(); } };
+  document.body.classList.add('in-ar');
+  renderer.domElement.style.display = 'block';
+  show($('game'), false); show($('arHud'));
+  const ch = C();
+  arMsg(['collect', 'device'].includes(ch.kind) ? 'Point at the floor or a surface near the card, then tap the screen.'
+    : kind === 'look' ? 'Turn around slowly and look at the floor and walls.' : ch.where === 'wall' ? 'Point at the walls and move the phone slowly.' : 'Point at the floor and move the phone slowly.');
+}
+// Taps on the 3D view (look-around and native modes).
+let tapFrom = null, dragLook = false, yaw = 0, pitch = -0.6, oriented = false;
+window.addEventListener('pointerdown', (e) => { if (session && session.alt && !e.target.closest('button, input, .modal, .hud')) tapFrom = { x: e.clientX, y: e.clientY, yaw, pitch }; });
+window.addEventListener('pointermove', (e) => {
+  if (!tapFrom || !session || session.alt !== 'look' || oriented) return;
+  yaw = tapFrom.yaw + (e.clientX - tapFrom.x) * 0.006; pitch = Math.max(-1.45, Math.min(1.2, tapFrom.pitch + (e.clientY - tapFrom.y) * 0.006));
+});
+window.addEventListener('pointerup', (e) => {
+  const f = tapFrom; tapFrom = null;
+  if (!f || !session || !session.alt || modalOpen()) return;
+  if (Math.hypot(e.clientX - f.x, e.clientY - f.y) > 12) return; // a drag, not a tap
+  raycaster.setFromCamera(new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), camera);
+  tapRay();
+});
+
+// Look-around mode: the camera feed fills the screen and the clues sit around the player, kept in place by the
+// phone's motion sensors. A virtual floor (1.4 m below the phone) and a ring of walls 2.2 m away stand in for real surfaces.
+const EYE = 1.4, WALL_R = 2.2;
+const lookQ = { zee: new THREE.Vector3(0, 0, 1), e: new THREE.Euler(), q0: new THREE.Quaternion(), q1: new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)) };
+let lookOri = null, lookStream = null;
+function onOrient(e) {
+  if (e.alpha == null && e.beta == null) return;
+  oriented = true; lookOri = e;
+}
+function floorM(x, z) { return new THREE.Matrix4().makeTranslation(x, 0, z).toArray(); }
+function wallM(p, n) {
+  const y = n.clone(), z = new THREE.Vector3(0, 1, 0), x = new THREE.Vector3().crossVectors(y, z);
+  return new THREE.Matrix4().makeBasis(x, y, z).setPosition(p).toArray();
+}
+function lookHit(dir) {
+  const hz = Math.hypot(dir.x, dir.z);
+  if (dir.y < -0.05) { const t = -EYE / dir.y, x = dir.x * t, z = dir.z * t; if (Math.hypot(x, z) <= WALL_R) return floorM(x, z); }
+  if (hz > 0.05) {
+    const t = WALL_R / hz, y = EYE + dir.y * t;
+    if (y > 0.2 && y < 2.4) return wallM(new THREE.Vector3(dir.x * t, y, dir.z * t), new THREE.Vector3(-dir.x / hz, 0, -dir.z / hz));
+  }
+  return null;
+}
+async function enterLook() {
+  initThree();
+  grace(8000);
+  const DOE = window.DeviceOrientationEvent;
+  let perm = Promise.resolve();
+  if (DOE && typeof DOE.requestPermission === 'function') perm = DOE.requestPermission().catch(() => 'denied'); // iPhone: must be asked on the tap
+  const video = $('lookVideo');
+  try {
+    lookStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    video.srcObject = lookStream; await video.play().catch(() => {});
+  } catch (e) { lookStream = null; }
+  await perm;
+  oriented = false; lookOri = null; yaw = 0; pitch = -0.6;
+  window.addEventListener('deviceorientation', onOrient);
+  show(video, !!lookStream);
+  document.body.classList.toggle('nocam', !lookStream);
+  camera.matrixAutoUpdate = true; camera.matrixWorldAutoUpdate = true;
+  camera.fov = 60; camera.aspect = innerWidth / innerHeight; camera.position.set(0, EYE, 0); camera.updateProjectionMatrix();
+  startAltSession('look', () => {
+    window.removeEventListener('deviceorientation', onOrient);
+    if (lookStream) lookStream.getTracks().forEach((t) => t.stop()); lookStream = null;
+    video.srcObject = null; show(video, false); document.body.classList.remove('nocam');
+  });
+  // Seed hiding places all around the player, so things can hide behind them too.
+  for (let i = 0; i < 48; i++) {
+    const a = Math.random() * Math.PI * 2, r = 0.9 + Math.random() * 1.2;
+    const m = (C().where === 'wall') ? wallM(new THREE.Vector3(Math.cos(a) * WALL_R, 0.6 + Math.random() * 1.2, Math.sin(a) * WALL_R), new THREE.Vector3(-Math.cos(a), 0, -Math.sin(a))) : floorM(Math.cos(a) * r, Math.sin(a) * r);
+    if (['hunt', 'use', 'gather'].includes(C().kind)) cands.push({ p: new THREE.Vector3(m[12], m[13], m[14]), n: C().where === 'wall' ? new THREE.Vector3(m[4], m[5], m[6]) : null });
+  }
+  if (!lookStream) arMsg('No camera here, so drag to look around and tap the clues.');
+  renderer.setAnimationLoop(lookFrame);
+}
+function lookFrame() {
+  if (!session || session.alt !== 'look') return;
+  if (oriented && lookOri) {
+    const o = lookOri, d = THREE.MathUtils.DEG2RAD, sa = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+    lookQ.e.set((o.beta || 0) * d, (o.alpha || 0) * d, -(o.gamma || 0) * d, 'YXZ');
+    camera.quaternion.setFromEuler(lookQ.e).multiply(lookQ.q1).multiply(lookQ.q0.setFromAxisAngle(lookQ.zee, -sa * d));
+  } else camera.quaternion.setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ'));
+  camera.updateMatrixWorld();
+  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  arStep(performance.now(), camera.position, lookHit(dir), true);
+}
+
+// Android app: ARCore runs natively and draws the camera behind this page; each frame it sends the camera pose,
+// projection and the surface under the screen centre, laid out like a WebXR hit-test result.
+async function enterNative() {
+  initThree();
+  grace(8000);
+  if (!window.VERNative.startAR()) return modal({ title: 'AR could not start', html: '<p>Check that Google Play Services for AR is installed and that camera access is allowed.</p>' });
+  camera.matrixAutoUpdate = false; camera.matrixWorldAutoUpdate = false;
+  startAltSession('native', () => { try { window.VERNative.stopAR(); } catch (e) {} camera.matrixAutoUpdate = true; camera.matrixWorldAutoUpdate = true; });
+}
+window.__verNativeFrame = (f) => {
+  if (!session || session.alt !== 'native') return;
+  if (typeof f === 'string') f = JSON.parse(f);
+  camera.matrixWorld.fromArray(f.v); camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+  camera.projectionMatrix.fromArray(f.p); camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+  arStep(performance.now(), { x: f.v[12], y: f.v[13], z: f.v[14] }, f.hit || null, !!f.tracking);
+};
+if (params.has('debug')) window.__VER_DEBUG = {
+  props: () => props,
+  aim: (o) => { const c = camera.position, q = new THREE.Vector3(); o.userData.hb.getWorldPosition(q); const d = q.sub(c);
+    yaw = Math.atan2(-d.x, -d.z); pitch = Math.atan2(d.y, Math.hypot(d.x, d.z)); return { x: innerWidth / 2, y: innerHeight / 2 }; },
+};
+const nativeLock = (on) => { try { if (window.VERNative && window.VERNative.lock) window.VERNative.lock(!!on); } catch (e) {} };
+
 // ---------- Finish ----------
 function escaped() { finish('escaped'); }
 function finish(how) {
   if (!S || S.finished) return;
-  S.finished = how; S.finishedAt = Date.now(); save(); endAR(); renderUI();
+  S.finished = how; S.finishedAt = Date.now(); save(); endAR(); renderUI(); nativeLock(false);
   const hints = Object.values(S.hintsUsed).reduce((a, b) => a + b, 0) + Object.values(S.riddleHints).reduce((a, b) => a + b, 0);
   const rows = [['Room', R.title], ['Team', S.team || '-'], ['Level', L().name], ['Time used', fmt(elapsed())], ['Hints used', hints],
-    ['Time added for hints', fmt(S.penalty)], ['Status', S.compromised ? 'COMPROMISED (' + S.reasons.join('; ') + ')' : 'Fair play'], ['Mode', S.practice ? 'Practice (no AR)' : 'AR']];
+    ['Time added for hints', fmt(S.penalty)],
+    ...((R.bonus || []).length ? [['Bonus items found', S.bonus.length + ' of ' + R.bonus.length + ' (' + S.bonus.filter((i) => R.bonus[i].reward === 'star').length + ' stars)'], ['Time back from bonuses', fmt(S.bonusTime || 0)]] : []), ['Status', S.compromised ? 'COMPROMISED (' + S.reasons.join('; ') + ')' : 'Fair play'], ['Mode', S.practice ? 'Practice (no AR)' : ({ native: 'AR (Android app)', look: 'Look-around (no WebXR)' })[arMode()] || 'AR']];
   const win = how === 'escaped';
   modal({ title: win ? 'You escaped!' : 'Time is up', html: '<p>' + fill(win ? R.ending : R.timeup) + '</p><table class="results"></table>', ok: 'New game',
     onOk: () => { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} location.reload(); } });
@@ -521,14 +688,14 @@ function changePassword() {
 }
 function pauseGame() {
   if (!running() || S.pausedAt) return;
-  askPassword('Pause the game', () => { endAR(); S.pausedAt = Date.now(); save(); tick(); showPaused(); });
+  askPassword('Pause the game', () => { endAR(); S.pausedAt = Date.now(); save(); tick(); showPaused(); nativeLock(false); });
 }
 function showPaused() {
   modal({ title: 'Game paused', html: '<p>The timer is stopped, and leaving the app is allowed while paused.</p><p>Tap Resume when the team is ready.</p>', ok: 'Resume', onOk: resumeGame });
 }
 function resumeGame() {
   if (!S || !S.pausedAt) return;
-  S.pausedTotal = (S.pausedTotal || 0) + (Date.now() - S.pausedAt); S.pausedAt = 0; save(); tick(); renderUI();
+  S.pausedTotal = (S.pausedTotal || 0) + (Date.now() - S.pausedAt); S.pausedAt = 0; save(); tick(); renderUI(); nativeLock(true);
 }
 
 // Host mode: printable cards and answer sheets.
@@ -538,6 +705,7 @@ function renderHost() {
 }
 const hostPicked = () => [...document.querySelectorAll('#hostRooms input:checked')].map((i) => roomById(i.value));
 function printHtml(html) {
+  if (window.VERNative && window.VERNative.print) { window.VERNative.print(html); return; }
   $('printArea').innerHTML = html; document.body.classList.add('printing');
   setTimeout(() => { try { window.print(); } catch (e) {} }, 300);
 }
@@ -562,19 +730,20 @@ function answersHtml(r) {
 
 // ---------- Start ----------
 function startGame(resume) {
-  if (!resume) S = fresh($('team').value.trim(), chosenLevel, chosenRoom, forcePractice || !arSupported);
+  if (!resume) S = fresh($('team').value.trim(), chosenLevel, chosenRoom, forcePractice);
   R = roomById(S.room); applyTheme(R);
   $('gameRoom').textContent = R.title;
   show($('start'), false); show($('game')); renderUI(); tick();
   guard(); guard();
+  if (!S.practice) nativeLock(true);
   if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
-  if (!resume) modal({ title: R.title, html: '<p>' + esc(R.intro) + '</p><p>You have <b>' + L().minutes + ' minutes</b>. Stay in the game until you escape.</p>' + (S.practice ? '<p class="small">Practice mode: this device has no AR, so you can tap through the AR steps.</p>' : '') });
+  if (!resume) modal({ title: R.title, html: '<p>' + esc(R.intro) + '</p><p>You have <b>' + L().minutes + ' minutes</b>. Stay in the game until you escape.</p>' + (S.practice ? '<p class="small">Practice mode: you can tap through the AR steps.</p>' : arMode() === 'look' ? '<p class="small">Look-around mode: this browser has no AR, so the camera shows your room and the clues float around you. Turn slowly to find them.</p>' : '') });
 }
 
 async function init() {
   if (navigator.xr) { try { arSupported = await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { arSupported = false; } }
-  $('arSupport').textContent = arSupported ? 'AR is ready on this device.' :
-    (window.isSecureContext ? 'AR is not available on this device or browser, so the game will run in practice mode. Use Chrome on an ARCore Android phone for AR.' : 'This page must be opened over HTTPS for the camera and AR to work.');
+  $('arSupport').textContent = forcePractice ? 'Practice mode: AR steps can be tapped through.' : arSupported ? 'AR is ready on this device.' : hasNative() ? 'AR is ready (built into the app).' :
+    (window.isSecureContext ? 'This browser has no AR (for example Safari on iPhone), so the game uses look-around mode: the camera shows your room and the clues float around you as you turn. For full AR, use Chrome on an ARCore Android phone or the Android app.' : 'This page must be opened over HTTPS for the camera and AR to work.');
   const saved = load();
   if (saved && !saved.finished && roomById(saved.room)) {
     const gap = Date.now() - (saved.lastSeen || 0);
@@ -601,6 +770,7 @@ $('practiceBtn').addEventListener('click', () => {
   if (C().kind === 'gather') { while (C().kind === 'gather') partCollected(); return; }
   stepAction();
 });
+$('bonusPractice').addEventListener('click', () => { const a = bonusAvail(); if (a.length) collectBonus(a[0]); });
 $('practiceCards').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; closeScanner(); handleCard(b.dataset.card); });
 $('mOk').addEventListener('click', closeModal);
 $('pauseBtn').addEventListener('click', pauseGame);
