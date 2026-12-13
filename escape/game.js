@@ -718,18 +718,21 @@ window.addEventListener('afterprint', () => { document.body.classList.remove('pr
 function cardsHtml() {
   const cards = window.VER_CARDS || [];
   return '<div class="pcards">' + cards.map((c, i) => `<figure class="pcard"><p>Virtual Escape Room · card ${i + 1} of 8</p><h2>${c.name}</h2><div class="pqr">${c.svg}</div><p>Scan me with the game's Scan a card button</p></figure>`).join('') + '</div>' +
-    '<section class="psheet"><h1>Where to hide the cards</h1><table>' + cards.map((c) => `<tr><td><b>${c.name}</b></td><td>${esc(c.where)}</td></tr>`).join('') + '</table><p>Keep a clear patch of floor and one plain wall free for the virtual clues.</p></section>';
+    '<section class="psheet"><h1>Where to hide the cards</h1><p>These 8 cards work in every room, but each room hides them in different places, so players cannot learn the spots. Print the answer sheet for the room you are playing: its first table says where each card goes and what props to set up.</p><p>Keep a clear patch of floor and one plain wall free for the virtual clues.</p></section>';
 }
 function answersHtml(r) {
   const strip = (h) => esc(String(h).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).replace(/\{(\w+)\}/g, (m, k) => r.items[k] ? esc(r.items[k].name) : m);
   const where = { A: 'SEAT', B: 'SHELF', C: 'PICTURE', D: 'TABLE', E: 'CORNER', F: 'DOOR' };
+  const spot = (id) => (r.spots && r.spots[id]) || { n: CARDS.indexOf(id) + 1, place: id.toLowerCase(), setup: '' };
   let h = `<section class="psheet"><h1>${esc(r.title)}: host answer sheet</h1><p>${esc(r.intro)}</p><p class="pcode">Final code: <b>${r.code}</b></p>`;
+  h += '<h2>Set up: where to hide the cards</h2><table><tr><th>Card</th><th>Hide it</th><th>How to set it up</th></tr>' +
+    CARDS.map((id) => { const s = spot(id); return `<tr><td><b>Card ${s.n}</b></td><td>${esc(s.place)}</td><td>${esc(s.setup)}</td></tr>`; }).join('') + '</table>';
   h += '<h2>Clue chain</h2><table><tr><th>#</th><th>Clue</th><th>Where</th><th>What happens</th></tr>';
   for (let i = 1; i <= 12; i++) { const c = CHAIN[i], st = r.steps[i];
-    h += `<tr><td>${i}</td><td>${esc(st.title)}</td><td>${c.card ? c.card + ' card' : (c.where === 'wall' ? 'AR, on a wall' : 'AR, on the floor')}</td><td>${strip(st.found || st.solved)}</td></tr>`; }
+    h += `<tr><td>${i}</td><td>${esc(st.title)}</td><td>${c.card ? 'Card ' + spot(c.card).n + ', ' + esc(spot(c.card).place) : (c.where === 'wall' ? 'AR, on a wall' : 'AR, on the floor')}</td><td>${strip(st.found || st.solved)}</td></tr>`; }
   h += '</table><h2>Riddles and answers</h2><table><tr><th>Riddle</th><th>Easy</th><th>Medium</th><th>Hard</th></tr>';
   for (const k of 'ABCDEF') { const q = r.riddles[k];
-    h += `<tr><td><b>${k}. ${esc(q.title)}</b><br>${where[k]}</td>` + ['easy', 'medium', 'hard'].map((lv) => `<td>${esc(q[lv].q)}<br><b>${esc(q[lv].a[0])}</b></td>`).join('') + '</tr>'; }
+    h += `<tr><td><b>${k}. ${esc(q.title)}</b><br>Card ${spot(where[k]).n}</td>` + ['easy', 'medium', 'hard'].map((lv) => `<td>${esc(q[lv].q)}<br><b>${esc(q[lv].a[0])}</b></td>`).join('') + '</tr>'; }
   return h + '</table></section>';
 }
 
@@ -758,7 +761,7 @@ async function init() {
   }
   if (params.get('room') && roomById(params.get('room'))) chosenRoom = params.get('room');
   renderStart();
-  $('practiceCards').innerHTML = CARDS.map((c) => `<button type="button" data-card="${c}">${c}</button>`).join('');
+  $('practiceCards').innerHTML = CARDS.map((c, i) => `<button type="button" data-card="${c}">Card ${i + 1}</button>`).join('');
 }
 
 // ---------- Events ----------
