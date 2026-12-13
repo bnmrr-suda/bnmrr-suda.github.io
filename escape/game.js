@@ -98,16 +98,20 @@ function compromise(reason) {
   S.compromised = true; save(); renderUI();
   modal({ title: 'Game compromised', html: '<p>You left the game (' + esc(reason) + '). To stop players looking up answers, leaving the game screen is not allowed.</p><p>You can keep playing, but your result will be marked <b>compromised</b>.</p>' });
 }
-document.addEventListener('visibilitychange', () => {
+let pinGraceUntil = 0; // the Android app's "pin this app?" prompt can briefly cover the game
+document.addEventListener('visibilitychange', () => visChange(document.hidden));
+window.__verVisibility = (hidden) => visChange(!!hidden); // called by the Android app on pause/resume
+function visChange(hidden) {
   if (!running() || S.pausedAt) { hiddenAt = 0; return; }
-  if (document.hidden) { if (!session || session.alt) hiddenAt = Date.now(); save(); return; } // Chrome ends AR if the app is left
+  if (hidden) { if ((!session || session.alt) && !hiddenAt) hiddenAt = Date.now(); save(); return; } // Chrome ends AR if the app is left
   if (!hiddenAt) return;
-  const gone = Date.now() - hiddenAt, startedInGrace = hiddenAt < graceUntil;
+  const gone = Date.now() - hiddenAt, startedInGrace = hiddenAt < graceUntil, inPinGrace = hiddenAt < pinGraceUntil;
   hiddenAt = 0;
   if (startedInGrace && gone < 4000) return; // camera or AR switching inside the game
+  if (inPinGrace && gone < 30000) return;
   if (gone >= LEAVE_LIMIT_MS) compromise('away for ' + Math.round(gone / 1000) + ' s');
   else { S.warnings++; save(); }
-});
+}
 window.addEventListener('pagehide', save);
 
 // ---------- UI ----------
@@ -615,10 +619,11 @@ window.__verNativeFrame = (f) => {
 };
 if (params.has('debug')) window.__VER_DEBUG = {
   props: () => props,
+  cam: () => camera,
   aim: (o) => { const c = camera.position, q = new THREE.Vector3(); o.userData.hb.getWorldPosition(q); const d = q.sub(c);
     yaw = Math.atan2(-d.x, -d.z); pitch = Math.atan2(d.y, Math.hypot(d.x, d.z)); return { x: innerWidth / 2, y: innerHeight / 2 }; },
 };
-const nativeLock = (on) => { try { if (window.VERNative && window.VERNative.lock) window.VERNative.lock(!!on); } catch (e) {} };
+const nativeLock = (on) => { if (on) pinGraceUntil = Date.now() + 30000; try { if (window.VERNative && window.VERNative.lock) window.VERNative.lock(!!on); } catch (e) {} };
 
 // ---------- Finish ----------
 function escaped() { finish('escaped'); }
@@ -790,4 +795,4 @@ $('mChoices').addEventListener('click', (e) => { const b = e.target.closest('but
 $('app').addEventListener('beforexrselect', (e) => { if (e.target.closest('button, input, .modal, .hud')) e.preventDefault(); });
 
 init();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && !window.VERNative) navigator.serviceWorker.register('sw.js').catch(() => {});
