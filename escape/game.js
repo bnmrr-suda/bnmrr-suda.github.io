@@ -468,7 +468,7 @@ function autoPlace(now, cam) {
   // Up to two bonus items, hidden well away from everything else.
   let bonusPlaced = 0;
   for (const i of bonusAvail().slice(0, 2)) {
-    let best = null, bestD = 0.6;
+    let best = null, bestD = 0.4;
     for (const c of pool) {
       const d = Math.min(c.p.distanceTo(here) * 0.7, ...chosen.map((x) => x.p.distanceTo(c.p)));
       if (d > bestD) { best = c; bestD = d; }
@@ -508,7 +508,7 @@ function tapRay() {
 // ---------- AR without WebXR: look-around mode (iPhone, other browsers) and the Android app's ARCore ----------
 // Both use a stand-in session object so the rest of the game treats them like a WebXR session.
 const hasNative = () => !!(window.VERNative && window.VERNative.arAvailable && window.VERNative.arAvailable());
-function arMode() { return S.practice ? 'practice' : arSupported ? 'ar' : hasNative() ? 'native' : 'look'; }
+function arMode() { return S.practice ? 'practice' : S.lookOnly ? 'look' : arSupported ? 'ar' : hasNative() ? 'native' : 'look'; }
 function startAltSession(kind, cleanup) {
   arStart = performance.now(); cands = []; placedDone = false;
   session = { alt: kind, end: () => { cleanup(); setTimeout(onSessionEnd, 0); return Promise.resolve(); } };
@@ -606,17 +606,42 @@ function lookFrame() {
 async function enterNative() {
   initThree();
   grace(8000);
-  if (!window.VERNative.startAR()) return modal({ title: 'AR could not start', html: '<p>Check that Google Play Services for AR is installed and that camera access is allowed.</p>' });
+  if (!window.VERNative.startAR()) { let why = ''; try { why = window.VERNative.lastError ? window.VERNative.lastError() : ''; } catch (e) {} return modal({ title: 'AR could not start', html: '<p>Check that Google Play Services for AR is installed and that camera access is allowed, then try again.</p>' + (why ? '<p class="small">' + esc(why) + '</p>' : '') }); }
   camera.matrixAutoUpdate = false; camera.matrixWorldAutoUpdate = false;
-  startAltSession('native', () => { try { window.VERNative.stopAR(); } catch (e) {} camera.matrixAutoUpdate = true; camera.matrixWorldAutoUpdate = true; });
+  Object.assign(dbg, { frames: 0, tracked: 0, hits: 0, virt: 0, native: 'starting', since: 0, floorY: null });
+  setTimeout(() => { if (session && session.alt === 'native' && !dbg.frames) { dbg.native = 'no camera frames from the app yet'; showDebug(); } }, 3000);
+  startAltSession('native', () => { show($('arDebug'), false); show($('arSwitch'), false); try { window.VERNative.stopAR(); } catch (e) {} camera.matrixAutoUpdate = true; camera.matrixWorldAutoUpdate = true; });
 }
+// Status shown on screen in the app's AR view, so a tester can report what the phone sees.
+const dbg = { frames: 0, tracked: 0, hits: 0, virt: 0, native: '', since: 0, floorY: null };
+window.__verNativeStatus = (t) => { dbg.native = String(t); };
 window.__verNativeFrame = (f) => {
   if (!session || session.alt !== 'native') return;
   if (typeof f === 'string') f = JSON.parse(f);
+  dbg.frames++; if (f.tracking) dbg.tracked++;
   camera.matrixWorld.fromArray(f.v); camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
   camera.projectionMatrix.fromArray(f.p); camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
-  arStep(performance.now(), { x: f.v[12], y: f.v[13], z: f.v[14] }, f.hit || null, !!f.tracking);
+  const cam = { x: f.v[12], y: f.v[13], z: f.v[14] }, now = performance.now();
+  let hit = f.hit || null;
+  if (hit) { dbg.hits++; if (hit[5] > 0.85 && hit[13] < cam.y - 0.4) dbg.floorY = dbg.floorY == null ? hit[13] : Math.min(dbg.floorY, hit[13]); }
+  // Fallback: if the phone has found no surface after 8 s, use an estimated floor (1.3 m below the phone, or the lowest
+  // floor point seen) so the clues still appear.
+  if (!hit && f.tracking && !placedDone && now - arStart > 8000) {
+    const fy = dbg.floorY != null ? dbg.floorY : cam.y - 1.3;
+    const dir = new THREE.Vector3(-f.v[8], -f.v[9], -f.v[10]).normalize();
+    if (dir.y < -0.15) { const t = (fy - cam.y) / dir.y; if (t > 0.3 && t < 4) { hit = new THREE.Matrix4().makeTranslation(cam.x + dir.x * t, fy, cam.z + dir.z * t).toArray(); dbg.virt++; } }
+  }
+  arStep(now, cam, hit, !!f.tracking);
+  if (now - dbg.since > 400) { dbg.since = now; showDebug(); }
 };
+function showDebug() {
+  const el = $('arDebug'); if (!el) return;
+  show(el, true);
+  el.textContent = `AR status: frames ${dbg.frames}, tracking ${dbg.tracked ? Math.round(100 * dbg.tracked / dbg.frames) : 0}%, surfaces hit ${dbg.hits}` +
+    (dbg.virt ? `, estimated floor ${dbg.virt}` : '') + `, spots ${cands.length}, items ${props.length}` + (dbg.native ? ` | ${dbg.native}` : '');
+  const sw = $('arSwitch');
+  if (sw) show(sw, !placedDone && ['hunt', 'use', 'gather'].includes(C().kind) && performance.now() - arStart > 20000);
+}
 if (params.has('debug')) window.__VER_DEBUG = {
   props: () => props,
   cam: () => camera,
@@ -773,6 +798,7 @@ $('scanBtn').addEventListener('click', openScanner);
 $('hintBtn').addEventListener('click', stepHint);
 $('arHint').addEventListener('click', stepHint);
 $('arExit').addEventListener('click', endAR);
+$('arSwitch').addEventListener('click', () => { S.lookOnly = true; save(); endAR(); setTimeout(enterAR, 700); });
 $('scanClose').addEventListener('click', closeScanner);
 $('practiceBtn').addEventListener('click', () => {
   if (C().kind === 'gather') { while (C().kind === 'gather') partCollected(); return; }
