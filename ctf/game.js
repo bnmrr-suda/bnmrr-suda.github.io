@@ -12,6 +12,7 @@ const fmt = (sec) => { sec = Math.max(0, Math.round(sec)); return String(Math.fl
 const m = (d) => d === Infinity || d == null ? '?' : d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(1) + ' km';
 const params = new URLSearchParams(location.search);
 const PRACTICE = params.has('practice');
+const IN_APP_HOST = () => params.has('app') && params.has('host');
 const ls = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }, del(k) { try { localStorage.removeItem(k); } catch (e) {} } };
 const dbUrl = () => params.get('db') || ls.get('ctf-db', '') || DEFAULT_DB || 'local';
 const newCode = () => { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 5; i++) s += A[Math.floor(Math.random() * A.length)]; return s; };
@@ -49,6 +50,7 @@ async function hash(text) {
 async function checkAdmin(pw) { return (await hash(pw)) === (ls.get(ADMIN_KEY, null) || await hash('admin')); }
 function askPassword(title, then, intro = 'Enter the admin password.') {
   formModal(title, intro, { type: 'password', placeholder: 'Admin password', then: async (v) => { if (!(await checkAdmin(v))) return 'Wrong password.'; formDone(); then(); } });
+  if (IN_APP_HOST() && $('host').classList.contains('hidden')) { $('mOk').textContent = 'Try again'; modalOk = () => askPassword(title, then, intro); }
 }
 
 // ---------- location ----------
@@ -749,7 +751,10 @@ function cardsHtml(c) {
   return '<div class="pcards">' + c.players.map((p) => { const t = c.teams.find((x) => x.id === p.team);
     return `<figure class="pcard" style="--c:${t.color}"><div class="pband">${esc(t.name)} team</div><div class="pqr">${qrSvg(CTF.cardText(c.code, p.id))}</div><h2>${esc(p.name)}</h2><p>${CTF.ROLES[p.role].icon} ${CTF.ROLES[p.role].name} · Game ${c.code}</p><p class="tiny">Wear this on your back. Scan it with the game to join; a sniper scanning it tags you.</p></figure>`; }).join('') + '</div>';
 }
+const PRINT_CSS = '@page{size:A4;margin:8mm}body{margin:0;font:11pt/1.4 system-ui,sans-serif;color:#111}.pcard{margin:0;height:138mm;border:1px dashed #999;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;break-inside:avoid;page-break-inside:avoid}' +
+  '.pband{background:var(--c);color:#fff;font:800 20pt system-ui;padding:2mm 10mm;border-radius:3mm;margin-bottom:4mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}.pcard h2{font:800 24pt system-ui;margin:3mm 0 1mm}.pcard p{margin:0;font-size:12pt;color:#333}.tiny{font-size:9pt}.pqr{width:88mm}.pqr svg{display:block;width:100%;height:auto}';
 function printHtml(html) {
+  if (window.CTFNative && window.CTFNative.print) { window.CTFNative.print('<!DOCTYPE html><html><head><meta charset="utf-8"><style>' + PRINT_CSS + '</style></head><body>' + html + '</body></html>'); return; }
   $('printArea').innerHTML = html; document.body.classList.add('printing');
   setTimeout(() => { try { window.print(); } catch (e) {} }, 300);
 }
@@ -768,5 +773,8 @@ $('joinCodeBtn').onclick = () => { show($('joinCodeBox')); $('joinCode').focus()
 $('joinCodeGo').onclick = () => { const c = $('joinCode').value.trim().toUpperCase(); if (c.length >= 4) joinGame(c, null, dbUrl()); };
 $('hostBtn').onclick = openHost;
 $('hostBack').onclick = () => { show($('host'), false); if (me) { show($('game')); setTimeout(() => map && map.invalidateSize(), 50); } else { show($('start')); renderStart(); } };
+const IN_APP = params.has('app');
+if (IN_APP) { show($('hostBack'), false); document.body.classList.add('in-app'); }
 renderStart();
+if (params.has('host')) { show($('start'), false); openHost(); }
 window.__ctf = { get st() { return st; }, get cfg() { return cfg; }, get me() { return me; }, setPracticePos, eventFire, get H() { return H; }, get hSync() { return hSync; } };
