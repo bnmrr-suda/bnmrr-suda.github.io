@@ -31,9 +31,9 @@
     <div class="rules">
       <h2>How it works</h2>
       <ul>
-        <li><b>Snipers</b> tag enemies by scanning the card on their back. Each tag costs a life; with no lives left you go to prison.</li>
+        <li><b>Snipers</b> tag enemies by scanning the card on their back. Each tag costs a life: walk back to your team's base (🏠) and tap Reset at base before you can play on. With no lives left you go to prison.</li>
         <li><b>Medics</b> free team-mates: go to the prison and scan their card.</li>
-        <li><b>Task force</b> players find the enemy flag in AR, grab it and carry it back to their own flag spot. If they are tagged on the way, the flag goes back.</li>
+        <li><b>Task force</b> players find the enemy flag in AR, grab it and carry it back to their own base. If they are tagged on the way, the flag goes back.</li>
         <li>Bonus items hide all over the map: <b>extra lives</b>, <b>knockout codes</b>, <b>map coins</b> (enough of them reveal the enemy flag) and <b>move-flag passes</b>. Walk up to one and open AR to pick it up.</li>
       </ul>
     </div>
@@ -56,6 +56,7 @@
     </div>
     <div class="actions">
       <button id="placeFlag" class="big hidden">Put our flag where I stand</button>
+      <button id="respawnBtn" class="big hidden">Reset at base</button>
       <button id="bankBtn" class="big hidden">Bring the flag home</button>
       <button id="arBtn" class="big">Look around in AR</button>
       <button id="scanBtn" class="big alt">Scan a player card</button>
@@ -90,8 +91,11 @@
         <div><label for="hMode">To win with a flag</label><select id="hMode"><option value="home" selected>Bring it home</option><option value="instant">Just grab it</option></select></div>
         <div><label for="hPrisonCheck">Medics must be at the prison</label><select id="hPrisonCheck"><option value="1" selected>Yes</option><option value="0">No</option></select></div>
       </div>
-      <p class="label">Play area, prison and flags</p>
-      <p class="small">Tap the map to choose what the next tap sets, then tap the place. Flags can also be placed by the teams on their phones before the start.</p>
+      <div class="grid2">
+        <div><label for="hBaseReset">Hit players reset at base</label><select id="hBaseReset"><option value="1" selected>Yes</option><option value="0">No</option></select></div>
+      </div>
+      <p class="label">Play area, prison, bases and flags</p>
+      <p class="small">Choose what to set with the buttons, then tap the place on the map. You mark each team's base; teams can't move it. Teams place their own flags on their phones before the start (you can also set them here).</p>
       <div id="hTool" class="seg"></div>
       <div id="hMap" class="map tall"></div>
       <div class="grid2">

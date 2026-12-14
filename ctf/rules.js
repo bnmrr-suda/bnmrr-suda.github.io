@@ -18,7 +18,7 @@
   C.IMMUNE_MS = 20000;   // after a tag or a rescue, a player cannot be tagged again for this long
   C.CAPTURE_M = 15;      // how close the task force must be to grab a flag
   C.BONUS_M = 15;        // how close anyone must be to pick up a bonus
-  C.BASE_M = 25;         // how close the carrier must be to their own flag spot to bring the flag home
+  C.BASE_M = 25;         // how close you must be to your base to reset, or to bring a flag home
   C.PRISON_M = 40;       // how close a medic must be to the prison to free someone
   C.AR_SEE_FLAG_M = 45;  // the enemy flag shows up in AR from this distance
   C.AR_SEE_BONUS_M = 80;
@@ -70,11 +70,17 @@
   C.fresh = (cfg) => {
     const st = { phase: 'setup', startedAt: 0, endsAt: 0, winner: null, reason: '', players: {}, teams: {}, bonusTaken: {}, log: [] };
     for (const t of cfg.teams) st.teams[t.id] = { flag: (cfg.flags && cfg.flags[t.id]) || null, coins: 0, takenBy: null, out: false, tags: 0 };
-    for (const p of cfg.players) st.players[p.id] = { lives: cfg.lives || 1, out: false, immuneUntil: 0, strike: 0, move: 0, carrying: null, tags: 0, saves: 0, outAt: 0 };
+    for (const p of cfg.players) st.players[p.id] = { lives: cfg.lives || 1, out: false, down: false, immuneUntil: 0, strike: 0, move: 0, carrying: null, tags: 0, saves: 0, outAt: 0 };
     return st;
   };
   const byT = (a, b) => (a.t - b.t) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   C.sortEvents = (evs) => evs.slice().sort(byT);
+
+  // Each team's base: set by the host. Tagged players with lives left walk back to it to reset.
+  C.baseOf = (cfg, team) => (cfg.bases && cfg.bases[team]) || null;
+  C.baseReset = (cfg, team) => cfg.baseReset !== false && !!C.baseOf(cfg, team);
+  // Where a carried flag must be brought: the team's base, or its flag spot when it has no base.
+  C.homeOf = (cfg, st, team) => C.baseOf(cfg, team) || (st.teams[team] && st.teams[team].flag) || null;
 
   C.compute = (cfg, events, now) => {
     const P = (id) => cfg.players.find((p) => p.id === id);
@@ -112,7 +118,7 @@
         case 'flag': {
           const t = st.teams[e.team]; if (!t || typeof e.lat !== 'number') break;
           if (st.phase === 'setup') { if (e.host || (pi && pi.team === e.team)) { t.flag = { lat: e.lat, lng: e.lng }; log(e, T(e.team).name + ' placed their flag.', 'flag'); } }
-          else if (st.phase === 'running' && me && pi.team === e.team && !me.out && me.move > 0 && !t.takenBy) { me.move--; t.flag = { lat: e.lat, lng: e.lng }; log(e, T(e.team).name + ' moved their flag!', 'flag'); }
+          else if (st.phase === 'running' && me && pi.team === e.team && !me.out && !me.down && me.move > 0 && !t.takenBy) { me.move--; t.flag = { lat: e.lat, lng: e.lng }; log(e, T(e.team).name + ' moved their flag!', 'flag'); }
           break;
         }
         case 'start':
@@ -123,33 +129,42 @@
           break;
         case 'hit': {
           const tg = st.players[e.target], tp = P(e.target);
-          if (st.phase !== 'running' || !me || !tg || me.out || tg.out || tp.team === pi.team) break;
+          if (st.phase !== 'running' || !me || !tg || me.out || me.down || tg.out || tg.down || tp.team === pi.team) break;
           if (e.t < tg.immuneUntil) break;
           if (e.via === 'strike') { if (me.strike < 1) break; me.strike--; } else if (pi.role !== 'sniper') break;
           tg.lives--; me.tags++; st.teams[pi.team].tags++; tg.immuneUntil = e.t + C.IMMUNE_MS;
           dropFlag(e, e.target);
-          if (tg.lives <= 0) { tg.out = true; tg.outAt = e.t; tg.lives = 0; log(e, nm(e.by) + ' tagged ' + nm(e.target) + (e.via === 'strike' ? ' with a knockout code' : '') + '. ' + nm(e.target) + ' goes to prison.', 'hit'); }
-          else log(e, nm(e.by) + ' tagged ' + nm(e.target) + (e.via === 'strike' ? ' with a knockout code' : '') + '. ' + tg.lives + (tg.lives === 1 ? ' life' : ' lives') + ' left.', 'hit');
+          if (tg.lives <= 0) { tg.out = true; tg.down = false; tg.outAt = e.t; tg.lives = 0; log(e, nm(e.by) + ' tagged ' + nm(e.target) + (e.via === 'strike' ? ' with a knockout code' : '') + '. ' + nm(e.target) + ' goes to prison.', 'hit'); }
+          else {
+            const back = C.baseReset(cfg, tp.team);
+            if (back) tg.down = true;
+            log(e, nm(e.by) + ' tagged ' + nm(e.target) + (e.via === 'strike' ? ' with a knockout code' : '') + '. ' + tg.lives + (tg.lives === 1 ? ' life' : ' lives') + ' left' + (back ? '; back to base to reset.' : '.'), 'hit');
+          }
           wipeCheck(e);
           break;
         }
         case 'revive': {
           const tg = st.players[e.target], tp = P(e.target);
-          if (st.phase !== 'running' || !me || !tg || me.out || !tg.out || pi.role !== 'medic' || tp.team !== pi.team) break;
+          if (st.phase !== 'running' || !me || !tg || me.out || me.down || !tg.out || pi.role !== 'medic' || tp.team !== pi.team) break;
           tg.out = false; tg.lives = 1; tg.immuneUntil = e.t + C.IMMUNE_MS; me.saves++;
           log(e, nm(e.by) + ' freed ' + nm(e.target) + ' from prison.', 'save');
           break;
         }
         case 'grab': {
           const ft = st.teams[e.team];
-          if (st.phase !== 'running' || !me || me.out || pi.role !== 'task' || me.carrying || !ft || !ft.flag || ft.takenBy || e.team === pi.team) break;
+          if (st.phase !== 'running' || !me || me.out || me.down || pi.role !== 'task' || me.carrying || !ft || !ft.flag || ft.takenBy || e.team === pi.team) break;
           if (cfg.mode === 'instant') { log(e, nm(e.by) + ' captured the ' + T(e.team).name + ' flag!', 'flag'); over(e.t, pi.team, 'flag'); log(e, T(pi.team).name + ' win!', 'end'); break; }
           me.carrying = e.team; ft.takenBy = e.by;
           log(e, nm(e.by) + ' grabbed the ' + T(e.team).name + ' flag! Stop them before they get home.', 'flag');
           break;
         }
+        case 'respawn':
+          if (st.phase !== 'running' || !me || me.out || !me.down) break;
+          me.down = false; me.immuneUntil = e.t + C.IMMUNE_MS;
+          log(e, nm(e.by) + ' is back in the game.', 'save');
+          break;
         case 'bank':
-          if (st.phase !== 'running' || !me || me.out || !me.carrying) break;
+          if (st.phase !== 'running' || !me || me.out || me.down || !me.carrying) break;
           log(e, nm(e.by) + ' brought the ' + T(me.carrying).name + ' flag home!', 'flag');
           over(e.t, pi.team, 'flag'); log(e, T(pi.team).name + ' win!', 'end');
           break;
@@ -158,7 +173,7 @@
           break;
         case 'bonus': {
           const b = (cfg.bonuses || [])[e.idx];
-          if (st.phase !== 'running' || !me || me.out || !b || st.bonusTaken[e.idx]) break;
+          if (st.phase !== 'running' || !me || me.out || me.down || !b || st.bonusTaken[e.idx]) break;
           st.bonusTaken[e.idx] = e.by;
           if (b.type === 'life') me.lives++;
           else if (b.type === 'strike') me.strike++;

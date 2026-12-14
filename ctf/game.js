@@ -194,7 +194,7 @@ function alertNew() {
     if (arOn) arMsg(l.text);
     else if (!modalOpen()) {
       const title = l.kind === 'end' ? (st.winner === player.team ? 'You win!' : st.winner ? 'Game over' : 'Game over') : l.target === me.pid ? (l.k === 'revive' ? 'You are free!' : st.players[me.pid].out ? 'You are out!' : 'You were hit!') : l.k === 'start' ? 'Go!' : 'Heads up';
-      modal({ title, html: '<p>' + esc(l.text) + '</p>' + (l.target === me.pid && st.players[me.pid].out ? '<p>Walk to the prison (⛓ on the map) and wait for a medic from your team to scan your card.</p>' : '') });
+      modal({ title, html: '<p>' + esc(l.text) + '</p>' + (l.target === me.pid && st.players[me.pid].out ? '<p>Walk to the prison (⛓ on the map) and wait for a medic from your team to scan your card.</p>' : l.target === me.pid && l.k === 'hit' && st.players[me.pid].down ? '<p>Go back to your base (🏠 on the map) and tap <b>Reset at base</b>.</p>' : '') });
     }
   }
 }
@@ -212,6 +212,8 @@ function renderNet() {
 }
 
 function myFlagSpot() { return st.teams[player.team].flag; }
+function myHome() { return CTF.homeOf(cfg, st, player.team); }
+const homeWord = () => CTF.baseOf(cfg, player.team) ? 'base' : 'flag spot';
 function enemies() { return cfg.teams.filter((t) => t.id !== player.team); }
 
 function renderGame() {
@@ -227,25 +229,28 @@ function renderGame() {
   let banner = '';
   if (st.phase === 'over') banner = st.winner ? (st.winner === player.team ? '🏆 Your team won!' : teamOf(st.winner).name + ' won.') : 'Game over: a draw.';
   else if (p.out) banner = '⛓ You are in prison';
+  else if (p.down) banner = '🏠 Go back to your base to reset';
   else if (p.carrying) banner = '⚑ You have the ' + teamOf(p.carrying).name + ' flag!';
   else if (st.teams[player.team].takenBy) banner = '⚠ ' + playerOf(st.teams[player.team].takenBy).name + ' has your flag!';
   $('banner').textContent = banner; show($('banner'), !!banner);
-  $('banner').className = 'banner' + (p.out || st.teams[player.team].takenBy ? ' bad' : '');
+  $('banner').className = 'banner' + (p.out || p.down || st.teams[player.team].takenBy ? ' bad' : '');
   // objective
   const [title, text] = objective(p);
   $('objTitle').textContent = title; $('objText').innerHTML = text;
   // actions
   const running = st.phase === 'running', alive = running && !p.out;
-  const home = myFlagSpot();
+  const home = myHome(), active = alive && !p.down;
   show($('placeFlag'), st.phase === 'setup');
   $('placeFlag').textContent = myFlagSpot() ? 'Move our flag' : 'Place our flag';
-  show($('bankBtn'), alive && !!p.carrying && cfg.mode !== 'instant');
-  if (p.carrying) { const d = CTF.dist(myPos, home); $('bankBtn').textContent = d <= CTF.BASE_M ? 'Bring the flag home' : 'Home is ' + m(d) + ' away'; $('bankBtn').disabled = !(d <= CTF.BASE_M); }
+  show($('bankBtn'), active && !!p.carrying && cfg.mode !== 'instant');
+  show($('respawnBtn'), alive && !!p.down);
+  if (p.down) { const d = CTF.dist(myPos, CTF.baseOf(cfg, player.team)); $('respawnBtn').textContent = d <= CTF.BASE_M ? 'Reset at base' : 'Your base is ' + m(d) + ' away'; $('respawnBtn').disabled = !(d <= CTF.BASE_M); }
+  if (p.carrying) { const d = CTF.dist(myPos, home); $('bankBtn').textContent = d <= CTF.BASE_M ? 'Bring the flag home' : 'Your ' + homeWord() + ' is ' + m(d) + ' away'; $('bankBtn').disabled = !(d <= CTF.BASE_M); }
   show($('arBtn'), alive || st.phase === 'setup');
-  const canScan = alive && (player.role === 'sniper' || player.role === 'medic' || p.strike > 0);
+  const canScan = active && (player.role === 'sniper' || player.role === 'medic' || p.strike > 0);
   show($('scanBtn'), canScan);
-  show($('moveFlag'), alive && p.move > 0);
-  show($('dropBtn'), alive && !!p.carrying);
+  show($('moveFlag'), active && p.move > 0);
+  show($('dropBtn'), active && !!p.carrying);
   // bag
   const bag = [];
   if (p.strike) bag.push(`<span>⚡ Knockout code ×${p.strike}</span>`);
@@ -261,14 +266,15 @@ function objective(p) {
   const need = cfg.coins || 3, coins = st.teams[player.team].coins;
   if (st.phase === 'setup') {
     return ['Get ready', (myFlagSpot() ? 'Your team\'s flag is placed. You can still move it before the start. ' : 'First, <b>place your team\'s flag</b> somewhere inside the play area: where you stand, or tap a spot on the map. ') +
-      'Wear your player card on your back (the host prints them). The game starts when the host taps Start.'];
+      (CTF.baseOf(cfg, player.team) ? 'Your team\'s base is the 🏠 on the map: if you are hit, you go back there to reset. ' : '') + 'Wear your player card on your back (the host prints them). The game starts when the host taps Start.'];
   }
   if (st.phase === 'over') return ['Game over', esc(st.log.length ? st.log[st.log.length - 1].text : '')];
   if (p.out) {
     const d = CTF.dist(myPos, cfg.prison);
     return ['Go to prison', 'Walk to the prison (⛓ on the map' + (cfg.prison ? ', ' + m(d) + ' away' : '') + ') and wait. A medic from your team can free you by scanning your card.'];
   }
-  if (p.carrying) { const d = CTF.dist(myPos, myFlagSpot()); return ['Run home!', 'Carry the ' + esc(teamOf(p.carrying).name) + ' flag back to your own flag spot (' + m(d) + ' away), then tap <b>Bring the flag home</b>. If you are tagged, the flag goes back.']; }
+  if (p.down) { const d = CTF.dist(myPos, CTF.baseOf(cfg, player.team)); return ['Back to base', 'You were hit. Walk back to your team\'s base (🏠 on the map, ' + m(d) + ' away) and tap <b>Reset at base</b>. Until then you cannot tag, grab flags or pick up bonuses, and nobody can tag you.']; }
+  if (p.carrying) { const d = CTF.dist(myPos, myHome()); return ['Run home!', 'Carry the ' + esc(teamOf(p.carrying).name) + ' flag back to your ' + homeWord() + ' (' + m(d) + ' away), then tap <b>Bring the flag home</b>. If you are tagged, the flag goes back.']; }
   if (player.role === 'sniper') return ['Hunt', 'Find enemy players and scan the card on their back to tag them. ' + (p.strike ? '' : '') + 'Pick up bonus items (? on the map) on the way.'];
   if (player.role === 'medic') {
     const caught = cfg.players.filter((x) => x.team === player.team && st.players[x.id].out);
@@ -302,6 +308,7 @@ function renderMap() {
   const pos = sync.positions();
   if (cfg.center) L.circle([cfg.center.lat, cfg.center.lng], { radius: cfg.radius || 200, color: '#ffffff', weight: 2, dashArray: '6 6', fill: false, interactive: false }).addTo(g);
   if (cfg.prison) L.marker([cfg.prison.lat, cfg.prison.lng], { icon: pin('<span class="prison">⛓</span>', '', 34), interactive: false }).addTo(g);
+  for (const t of cfg.teams) { const b = CTF.baseOf(cfg, t.id); if (b) L.marker([b.lat, b.lng], { icon: pin(`<span class="base" style="--c:${t.color}">🏠</span>`, '', 34), interactive: false }).addTo(g); }
   // bonuses
   (cfg.bonuses || []).forEach((b, i) => { if (!st.bonusTaken[i] && st.phase !== 'over') L.marker([b.lat, b.lng], { icon: pin('<span class="bonus">?</span>', '', 26), interactive: false }).addTo(g); });
   // own flag
@@ -350,6 +357,7 @@ function flagChooser(kind) {
 }
 $('placeFlag').onclick = () => flagChooser('flag');
 $('moveFlag').onclick = () => flagChooser('move');
+$('respawnBtn').onclick = () => { const r = eventFire('respawn', { by: me.pid }); modal({ title: r ? 'You are back in the game' : 'That did not count', html: '<p>' + (r ? 'You cannot be tagged for ' + Math.round(CTF.IMMUNE_MS / 1000) + ' seconds.' : 'Try again in a moment.') + '</p>' }); };
 $('dropBtn').onclick = () => modal({ title: 'Drop the flag?', html: '<p>It goes straight back to its spot.</p>', ok: 'Drop it', onOk: () => eventFire('drop', { by: me.pid }), alt: 'Keep it' });
 $('bankBtn').onclick = () => { const r = eventFire('bank', { by: me.pid }); if (!r) modal({ title: 'Not yet', html: '<p>That did not count. You may have been tagged a moment ago.</p>' }); };
 $('leaveBtn').onclick = () => modal({ title: 'Leave this game?', html: '<p>This phone will forget which player you are. Your progress in the game stays.</p>', ok: 'Leave', onOk: leaveGame, alt: 'Stay' });
@@ -419,6 +427,7 @@ function actOnPlayer(pid) {
   if (!tp) return modal({ title: 'Unknown player', html: '<p>That card is not on this game\'s player list.</p>' });
   if (st.phase !== 'running') return modal({ title: 'Not now', html: '<p>The game is not running.</p>' });
   if (p.out) return modal({ title: 'You are out', html: '<p>Players in prison cannot tag or rescue.</p>' });
+  if (p.down) return modal({ title: 'Reset first', html: '<p>You were hit. Go back to your base and tap Reset at base first.</p>' });
   if (tp.team === player.team) {
     if (player.role !== 'medic') return modal({ title: esc(tp.name) + ' is on your team', html: '<p>Only medics can free team-mates from prison.</p>' });
     if (!ts.out) return modal({ title: esc(tp.name) + ' is not in prison', html: '<p>Medics only need to scan team-mates who have been tagged out.</p>' });
@@ -427,6 +436,7 @@ function actOnPlayer(pid) {
     return modal({ title: r ? 'Freed!' : 'That did not count', html: '<p>' + esc(r ? r.text : 'Try again in a moment.') + '</p>' });
   }
   if (ts.out) return modal({ title: esc(tp.name) + ' is already out', html: '<p>They are on their way to prison.</p>' });
+  if (ts.down) return modal({ title: esc(tp.name) + ' is heading back to base', html: '<p>They were just hit and cannot be tagged again until they reset at their base.</p>' });
   const left = Math.ceil((ts.immuneUntil - Date.now()) / 1000);
   if (left > 0) return modal({ title: esc(tp.name) + ' is protected', html: '<p>They were just tagged or freed, so they cannot be tagged for ' + left + ' more seconds.</p>' });
   const doHit = (via) => {
@@ -498,13 +508,13 @@ function arRefreshTargets() {
   const want = [];
   const p = P(); if (!p) return;
   const alive = st.phase === 'running' && !p.out;
-  if (alive && player.role === 'task' && !p.carrying) for (const t of enemies()) {
+  if (alive && !p.down && player.role === 'task' && !p.carrying) for (const t of enemies()) {
     const f = st.teams[t.id].flag; if (!f || st.teams[t.id].takenBy) continue;
     const exact = CTF.searchArea(cfg, st, player.team, t.id);
     want.push({ key: 'flag-' + t.id + f.lat + f.lng, kind: 'flag', team: t.id, pos: f, name: t.name + ' flag', color: t.color, see: exact && exact.exact ? 300 : CTF.AR_SEE_FLAG_M });
   }
-  if (alive || PRACTICE) (cfg.bonuses || []).forEach((b, i) => { if (!st.bonusTaken[i] && st.phase !== 'over') want.push({ key: 'b' + i, kind: 'bonus', idx: i, pos: b, name: 'Bonus', color: '#ffd23f', see: CTF.AR_SEE_BONUS_M }); });
-  if (alive && p.carrying && myFlagSpot()) want.push({ key: 'home', kind: 'home', pos: myFlagSpot(), name: 'Home', color: team.color, see: 5000 });
+  if ((alive && !p.down) || PRACTICE) (cfg.bonuses || []).forEach((b, i) => { if (!st.bonusTaken[i] && st.phase !== 'over') want.push({ key: 'b' + i, kind: 'bonus', idx: i, pos: b, name: 'Bonus', color: '#ffd23f', see: CTF.AR_SEE_BONUS_M }); });
+  if (alive && (p.carrying || p.down) && (p.down ? CTF.baseOf(cfg, player.team) : myHome())) want.push({ key: 'home' + (p.down ? 'b' : 'f'), kind: 'home', pos: p.down ? CTF.baseOf(cfg, player.team) : myHome(), name: p.down ? 'Base' : 'Home', color: team.color, see: 5000 });
   if (st.phase === 'setup' && myFlagSpot()) want.push({ key: 'own' + myFlagSpot().lat, kind: 'own', pos: myFlagSpot(), name: 'Your flag', color: team.color, see: 300 });
   const keys = new Set(want.map((w) => w.key));
   targets = targets.filter((t) => { if (keys.has(t.key)) return true; scene.remove(t.obj); return false; });
@@ -613,12 +623,13 @@ function arTap(x, y) {
     for (const t of vis) { t.obj.userData.hb.getWorldPosition(q); q.project(camera); if (q.z > 1) continue; const d = Math.hypot((q.x - ndc.x) * innerWidth / innerHeight, q.y - ndc.y); if (d < bd) { bd = d; hit = t; } }
   }
   if (!hit) return;
+  if (P().down) return arMsg('You were hit: reset at your base first.');
   if (hit.kind === 'flag') {
     if (hit.d > CTF.CAPTURE_M) return arMsg('Get closer: the ' + hit.name + ' is ' + m(hit.d) + ' away. You need to be within ' + CTF.CAPTURE_M + ' m.');
     const r = eventFire('grab', { by: me.pid, team: hit.team });
     buzz([200, 80, 200]);
     exitAR();
-    modal({ title: r ? 'You have the flag!' : 'Too late', html: '<p>' + esc(r ? r.text : 'Someone else got there first, or you were just tagged.') + '</p>' + (r && cfg.mode !== 'instant' ? '<p>Now run back to your own flag spot and tap <b>Bring the flag home</b>.</p>' : '') });
+    modal({ title: r ? 'You have the flag!' : 'Too late', html: '<p>' + esc(r ? r.text : 'Someone else got there first, or you were just tagged.') + '</p>' + (r && cfg.mode !== 'instant' ? '<p>Now run back to your ' + homeWord() + ' and tap <b>Bring the flag home</b>.</p>' : '') });
   } else if (hit.kind === 'bonus') {
     if (hit.d > CTF.BONUS_M) return arMsg('Get closer: this bonus is ' + m(hit.d) + ' away. You need to be within ' + CTF.BONUS_M + ' m.');
     if (st.phase !== 'running') return arMsg('Bonus items can be picked up once the game starts.');
@@ -671,18 +682,19 @@ function renderHost() {
     H.players.push({ id: newId(), name: teamOfH(b.dataset.team).name + ' ' + (tp.length + 1), team: b.dataset.team, role: roles[tp.length % roles.length] }); hSave(); renderHost();
     const ins = $('hTeams').querySelectorAll('.pname'); const last = [...ins].filter((x) => x.closest('.teamBox').querySelector('.tname').dataset.team === b.dataset.team).pop(); if (last) { last.focus(); last.select(); }
   }; });
-  $('hLives').value = H.lives; $('hMinutes').value = H.minutes; $('hCoins').value = H.coins; $('hMode').value = H.mode; $('hPrisonCheck').value = H.prisonCheck ? '1' : '0';
+  $('hLives').value = H.lives; $('hMinutes').value = H.minutes; $('hCoins').value = H.coins; $('hMode').value = H.mode; $('hPrisonCheck').value = H.prisonCheck ? '1' : '0'; $('hBaseReset').value = H.baseReset === false ? '0' : '1';
   $('hRadius').value = H.radius; $('hBonusN').value = H.bonusN;
   renderTools(); renderHostMap(); renderHostLive();
 }
 const teamOfH = (id) => H.teams.find((t) => t.id === id) || { name: '?', color: '#888' };
 function renderTools() {
-  const tools = [['center', 'Area centre'], ['prison', 'Prison']].concat(H.teams.map((t) => ['flag:' + t.id, t.name + ' flag']));
+  const tools = [['center', 'Area centre'], ['prison', 'Prison']].concat(H.teams.map((t) => ['base:' + t.id, t.name + ' base']), H.teams.map((t) => ['flag:' + t.id, t.name + ' flag']));
   $('hTool').innerHTML = tools.map(([k, n]) => `<button data-k="${k}" aria-pressed="${hTool === k}">${esc(n)}</button>`).join('');
   $('hTool').querySelectorAll('button').forEach((b) => { b.onclick = () => { hTool = b.dataset.k; renderTools(); }; });
 }
 ['hLives', 'hMinutes', 'hCoins', 'hRadius', 'hBonusN'].forEach((id) => { $(id).onchange = () => { const k = { hLives: 'lives', hMinutes: 'minutes', hCoins: 'coins', hRadius: 'radius', hBonusN: 'bonusN' }[id]; H[k] = +$(id).value; if (k === 'radius' || k === 'bonusN') H.bonuses = []; hSave(); renderHostMap(); }; });
 $('hMode').onchange = () => { H.mode = $('hMode').value; hSave(); };
+$('hBaseReset').onchange = () => { H.baseReset = $('hBaseReset').value === '1'; hSave(); };
 $('hPrisonCheck').onchange = () => { H.prisonCheck = $('hPrisonCheck').value === '1'; hSave(); };
 $('hName').onchange = () => { H.name = $('hName').value.trim(); hSave(); };
 $('hDb').onchange = () => { const v = $('hDb').value.trim().replace(/\/+$/, ''); if (v && !/^https:\/\/[a-z0-9.-]+\.(firebaseio\.com|firebasedatabase\.app)$/i.test(v) && !/^https?:\/\/localhost(:\d+)?$/.test(v)) { $('hDbNote').textContent = 'That does not look like a Firebase Realtime Database address.'; return; } ls.set('ctf-db', v); $('hDbNote').textContent = v ? 'Saved. Players\' phones use this database when they open the game from this phone\'s link.' : 'This phone only.'; hostConnect(); };
@@ -690,6 +702,7 @@ function hostMapClick(e) {
   const ll = { lat: +e.latlng.lat.toFixed(6), lng: +e.latlng.lng.toFixed(6) };
   if (hTool === 'center') { H.center = ll; H.bonuses = []; if (!H.prison) H.prison = ll; }
   else if (hTool === 'prison') H.prison = ll;
+  else if (hTool.startsWith('base:')) { H.bases = H.bases || {}; H.bases[hTool.slice(5)] = ll; }
   else if (hTool.startsWith('flag:')) {
     const tid = hTool.slice(5);
     H.flags = H.flags || {}; H.flags[tid] = ll;
@@ -710,6 +723,7 @@ function renderHostMap() {
   const s = hostState(), pos = hSync ? hSync.positions() : {};
   if (H.center) L.circle([H.center.lat, H.center.lng], { radius: H.radius, color: '#fff', weight: 2, dashArray: '6 6', fillOpacity: 0.05, interactive: false }).addTo(g);
   if (H.prison) L.marker([H.prison.lat, H.prison.lng], { icon: pin('<span class="prison">⛓</span>', '', 34), interactive: false }).addTo(g);
+  for (const t of H.teams) { const b = H.bases && H.bases[t.id]; if (b) L.marker([b.lat, b.lng], { icon: pin(`<span class="base" style="--c:${t.color}">🏠</span>`, '', 34), interactive: false }).addTo(g); }
   (H.bonuses || []).forEach((b, i) => { const taken = s && s.bonusTaken[i]; L.marker([b.lat, b.lng], { icon: pin(`<span class="bonus ${taken ? 'taken' : ''}">${CTF.BONUS[b.type].icon}</span>`, '', 26), interactive: false }).addTo(g); });
   for (const t of H.teams) {
     const f = (s && s.teams[t.id] && s.teams[t.id].flag) || (H.flags && H.flags[t.id]);
@@ -722,7 +736,7 @@ function renderHostMap() {
 function buildCfg() {
   ensureBonuses();
   return { v: 1, code: H.code, name: H.name || 'Capture the Flag', teams: H.teams, players: H.players, lives: H.lives, minutes: H.minutes, coins: H.coins, mode: H.mode, prisonCheck: H.prisonCheck,
-    center: H.center, radius: H.radius, prison: H.prison || H.center, bonuses: H.bonuses, flags: H.flags || {}, searchR: Math.min(150, Math.round(H.radius * 0.6)), savedAt: Date.now() };
+    center: H.center, radius: H.radius, prison: H.prison || H.center, bonuses: H.bonuses, bases: H.bases || {}, baseReset: H.baseReset !== false, flags: H.flags || {}, searchR: Math.min(150, Math.round(H.radius * 0.6)), savedAt: Date.now() };
 }
 const hostPlayers = () => (hSync && hSync.cfg ? Sync.merge(Object.assign({}, hSync.cfg, { players: H.players, teams: H.teams }), hSync.tree.joined).players : H.players);
 const PUBLIC_URL = 'https://bnmrr-suda.github.io/ctf/';
@@ -749,6 +763,8 @@ $('hStart').onclick = () => {
   const s = hostState(); if (s.phase !== 'setup') return modal({ title: 'Already ' + (s.phase === 'running' ? 'running' : 'over'), html: '<p>Use Reset to play again.</p>' });
   const noFlag = H.teams.filter((t) => !s.teams[t.id].flag);
   const empty = H.teams.filter((t) => !hostPlayers().some((p) => p.team === t.id));
+  const noBase = H.baseReset !== false ? H.teams.filter((t) => !(H.bases && H.bases[t.id])) : [];
+  if (noBase.length) return modal({ title: 'Mark the bases first', html: '<p>' + noBase.map((t) => esc(t.name)).join(', ') + ' ' + (noBase.length === 1 ? 'has' : 'have') + ' no base. Pick <b>' + esc(noBase[0].name) + ' base</b> above the map and tap where it goes. (Or set "Hit players reset at base" to No.)</p>' });
   if (empty.length) return modal({ title: 'Not ready yet', html: '<p>' + empty.map((t) => esc(t.name)).join(', ') + ' ' + (empty.length === 1 ? 'has' : 'have') + ' no players yet.</p>' });
   modal({ title: 'Start the game?', html: (noFlag.length ? '<p class="bad">' + noFlag.map((t) => esc(t.name)).join(', ') + ' ' + (noFlag.length === 1 ? 'has' : 'have') + ' not placed a flag. Their flag cannot be captured.</p>' : '<p>All flags are placed.</p>') + '<p>The clock starts on every phone: ' + H.minutes + ' minutes.</p>',
     ok: 'Start', onOk: () => { hSync.set('cfg', Object.assign(buildCfg(), { flags: hSync.cfg.flags })); hostEvent('start'); }, alt: 'Not yet' });
