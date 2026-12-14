@@ -548,9 +548,27 @@ window.addEventListener('pointerup', (e) => {
   const f = tapFrom; tapFrom = null;
   if (!f || !session || !session.alt || modalOpen()) return;
   if (Math.hypot(e.clientX - f.x, e.clientY - f.y) > 12) return; // a drag, not a tap
-  raycaster.setFromCamera(new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), camera);
-  tapRay();
+  tapAt(e.clientX, e.clientY);
 });
+let lastTapAt = -1e9;
+// A tap selects the item under the finger, or failing that the nearest item within a thumb's width of it.
+function tapAt(x, y) {
+  lastTapAt = performance.now();
+  const ndc = new THREE.Vector2((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  if (!raycaster.intersectObjects(props.map((o) => o.userData.hb), false).length && props.length) {
+    let best = null, bd = 0.22; const q = new THREE.Vector3();
+    for (const o of props) {
+      o.userData.hb.getWorldPosition(q);
+      if (q.distanceTo(camera.position) > 8) continue;
+      q.project(camera); if (q.z > 1 || q.z < -1) continue;
+      const d = Math.hypot((q.x - ndc.x) * innerWidth / innerHeight, q.y - ndc.y);
+      if (d < bd) { bd = d; best = q.clone(); }
+    }
+    if (best) raycaster.setFromCamera(new THREE.Vector2(best.x, best.y), camera);
+  }
+  tapRay();
+}
 
 // Look-around mode: the camera feed fills the screen and the clues sit around the player, kept in place by the
 // phone's motion sensors. A virtual floor (1.4 m below the phone) and a ring of walls 2.2 m away stand in for real surfaces.
@@ -633,6 +651,21 @@ async function enterNative() {
     try { window.VERNative.showAR(false); } catch (e) {} camera.matrixAutoUpdate = true; camera.matrixWorldAutoUpdate = true; });
   try { window.VERNative.showAR(true); } catch (e) {}
   if (!layoutValid()) startScan(); else placeFromLayout();
+  pullNative();
+}
+// The page fetches each AR frame from the app on its own animation frame. (Pushing frames from the app kept the
+// page so busy that taps and buttons stopped responding on real phones.)
+let pulling = false;
+function pullNative() {
+  if (pulling || !window.VERNative || !window.VERNative.frame) return;
+  pulling = true;
+  const loop = () => {
+    if (!session || session.alt !== 'native') { pulling = false; return; }
+    let f = ''; try { f = window.VERNative.frame(); } catch (e) {}
+    if (f) window.__verNativeFrame(f);
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
 }
 // The app keeps ARCore running for the whole game, so positions found in the room scan stay valid between clues.
 let nativeRunning = false;
@@ -752,11 +785,15 @@ window.__verNativeFrame = (f) => {
     if (dir.y < -0.15) { const t = (fy - cam.y) / dir.y; if (t > 0.3 && t < 4) { hit = new THREE.Matrix4().makeTranslation(cam.x + dir.x * t, fy, cam.z + dir.z * t).toArray(); dbg.virt++; } }
   }
   arStep(now, cam, hit, !!f.tracking);
+  if (f.tap && now - lastTapAt > 500) { // a tap the app saw but the page did not
+    const x = f.tap[0] * innerWidth, y = f.tap[1] * innerHeight, el = document.elementFromPoint(x, y);
+    if (!(el && el.closest('button, input, .modal')) && !modalOpen()) tapAt(x, y);
+  }
   if (now - dbg.since > 400) { dbg.since = now; showDebug(); }
 };
 function showDebug() {
   const el = $('arDebug'); if (!el) return;
-  show(el, true);
+  show(el, params.has('debug'));
   el.textContent = `AR status: frames ${dbg.frames}, tracking ${dbg.tracked ? Math.round(100 * dbg.tracked / dbg.frames) : 0}%, surfaces hit ${dbg.hits}` +
     (dbg.virt ? `, estimated floor ${dbg.virt}` : '') + `, spots ${cands.length}, items ${props.length}` + (dbg.native ? ` | ${dbg.native}` : '');
   const sw = $('arSwitch');

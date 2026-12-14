@@ -1,6 +1,6 @@
 // Stores every game file on the phone at first visit, so the game then runs with no internet.
 // Online, it still fetches fresh files first so updates reach players.
-const CACHE = 'ver-v7';
+const CACHE = 'ver-v8';
 const FILES = ['./', 'index.html', 'game.js', 'models.js', 'style.css', 'manifest.webmanifest', 'lib/three.module.min.js', 'lib/jsQR.js',
   'rooms/clockmaker.js', 'rooms/tomb.js', 'rooms/deepsea.js', 'rooms/library.js', 'rooms/pirate.js', 'cards.js',
   'rooms/space.js', 'rooms/haunted.js', 'rooms/dino.js', 'rooms/arctic.js', 'rooms/detective.js', 'rooms/candy.js', 'rooms/bonus.js', 'rooms/layouts.js',
