@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="theme-color" content="#1f3b2c">
+<meta name="application-name" content="AR Capture the Flag">
+<title>AR Capture the Flag</title>
+<link rel="icon" href="icons/icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<video id="arVideo" class="hidden" playsinline muted autoplay></video>
+<div id="app">
+
+  <section id="start" class="screen">
+    <div class="modebar"><p class="brand">AR Capture the Flag</p><button id="hostBtn" type="button" class="ghost slim">Host mode</button></div>
+    <h1>Capture the Flag</h1>
+    <p class="lead">Two or more teams, one flag each. Tag enemies by scanning the card on their back, free your team-mates from prison, and find the enemy flag in AR.</p>
+    <button id="resumeBtn" class="big hidden">Back to my game</button>
+    <button id="joinScan" class="big">Scan my player card</button>
+    <button id="joinCodeBtn" class="ghost">Join with a game code</button>
+    <div id="joinCodeBox" class="box hidden">
+      <label for="joinCode">Game code</label>
+      <input id="joinCode" maxlength="8" placeholder="ABCDE" autocapitalize="characters" autocomplete="off">
+      <button id="joinCodeGo" class="big alt">Find the game</button>
+      <div id="joinPick" class="picks"></div>
+    </div>
+    <div class="rules">
+      <h2>How it works</h2>
+      <ul>
+        <li><b>Snipers</b> tag enemies by scanning the card on their back. Each tag costs a life; with no lives left you go to prison.</li>
+        <li><b>Medics</b> free team-mates: go to the prison and scan their card.</li>
+        <li><b>Task force</b> players find the enemy flag in AR, grab it and carry it back to their own flag spot. If they are tagged on the way, the flag goes back.</li>
+        <li>Bonus items hide all over the map: <b>extra lives</b>, <b>knockout codes</b>, <b>map coins</b> (enough of them reveal the enemy flag) and <b>move-flag passes</b>. Walk up to one and open AR to pick it up.</li>
+      </ul>
+    </div>
+    <p id="startNote" class="small"></p>
+  </section>
+
+  <section id="game" class="screen wide hidden">
+    <header class="hud">
+      <span id="timer" class="timer">--:--</span>
+      <span id="teamTag" class="tag"></span>
+      <span id="lives" class="lives"></span>
+    </header>
+    <p id="banner" class="banner hidden"></p>
+    <div id="map" class="map"></div>
+    <p id="netLine" class="small net"></p>
+    <div class="objective">
+      <p id="roleLine" class="small"></p>
+      <h2 id="objTitle"></h2>
+      <p id="objText"></p>
+    </div>
+    <div class="actions">
+      <button id="placeFlag" class="big hidden">Put our flag where I stand</button>
+      <button id="bankBtn" class="big hidden">Bring the flag home</button>
+      <button id="arBtn" class="big">Look around in AR</button>
+      <button id="scanBtn" class="big alt">Scan a player card</button>
+      <button id="moveFlag" class="ghost hidden">Use the move-flag pass</button>
+      <button id="dropBtn" class="ghost hidden">Drop the flag</button>
+    </div>
+    <div class="bag"><p class="small">Your bag</p><div id="bag" class="bagItems"></div></div>
+    <h2 class="feedTitle">What's happening</h2>
+    <ol id="feed" class="feed"></ol>
+    <button id="leaveBtn" class="ghost">Leave this game on this phone</button>
+  </section>
+
+  <section id="host" class="screen wide hidden">
+    <div class="modebar"><p class="brand">AR Capture the Flag</p><button id="hostBack" type="button" class="ghost slim">Back to player mode</button></div>
+    <h1>Host mode</h1>
+    <div id="hostSetup">
+      <p class="lead">Set up a game, print the player cards, then start it. Players join by scanning their own card.</p>
+      <div class="grid2">
+        <div><label for="hName">Game name</label><input id="hName" maxlength="40" placeholder="Park battle"></div>
+        <div><label for="hCode">Game code</label><input id="hCode" maxlength="8" readonly></div>
+      </div>
+      <p class="label">Teams</p>
+      <div id="hTeamCount" class="seg"></div>
+      <div id="hTeams" class="teams"></div>
+      <div class="grid3">
+        <div><label for="hLives">Lives each</label><select id="hLives"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option></select></div>
+        <div><label for="hMinutes">Minutes</label><select id="hMinutes"><option>15</option><option>20</option><option selected>30</option><option>45</option><option>60</option><option>90</option></select></div>
+        <div><label for="hCoins">Coins to reveal</label><select id="hCoins"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></div>
+      </div>
+      <div class="grid2">
+        <div><label for="hMode">To win with a flag</label><select id="hMode"><option value="home" selected>Bring it home</option><option value="instant">Just grab it</option></select></div>
+        <div><label for="hPrisonCheck">Medics must be at the prison</label><select id="hPrisonCheck"><option value="1" selected>Yes</option><option value="0">No</option></select></div>
+      </div>
+      <p class="label">Play area, prison and flags</p>
+      <p class="small">Tap the map to choose what the next tap sets, then tap the place. Flags can also be placed by the teams on their phones before the start.</p>
+      <div id="hTool" class="seg"></div>
+      <div id="hMap" class="map tall"></div>
+      <div class="grid2">
+        <div><label for="hRadius">Area radius</label><select id="hRadius"><option value="100">100 m</option><option value="150">150 m</option><option value="200" selected>200 m</option><option value="300">300 m</option><option value="500">500 m</option></select></div>
+        <div><label for="hBonusN">Bonus items</label><select id="hBonusN"><option>0</option><option>6</option><option>10</option><option selected>14</option><option>20</option><option>30</option></select></div>
+      </div>
+      <button id="hReroll" class="ghost">Scatter the bonus items again</button>
+      <p class="label">Shared database</p>
+      <input id="hDb" placeholder="https://...firebasedatabase.app (blank = this phone only)" autocomplete="off" spellcheck="false">
+      <p id="hDbNote" class="small"></p>
+      <button id="hSave" class="big">Save and share the game</button>
+      <button id="hPrint" class="big alt">Print the player cards</button>
+      <div class="grid2">
+        <button id="hStart" class="big">Start the game</button>
+        <button id="hStop" class="big danger">End the game</button>
+      </div>
+      <button id="hReset" class="ghost">Reset scores and play again (same cards)</button>
+      <button id="hNew" class="ghost">New game (new code, new cards)</button>
+      <button id="hPw" class="ghost">Change admin password</button>
+      <p id="hStatus" class="small"></p>
+      <h2 class="feedTitle">Live</h2>
+      <div id="hLive" class="live"></div>
+      <ol id="hFeed" class="feed"></ol>
+    </div>
+  </section>
+
+  <section id="scanner" class="screen hidden">
+    <header class="hud"><span class="brand">Scan a player card</span><button id="scanClose" class="ghost slim">Back</button></header>
+    <div class="camWrap"><video id="cam" playsinline muted></video><div class="frame"></div></div>
+    <p id="scanMsg" class="center">Point the camera at the card.</p>
+    <div id="practiceCards" class="picks hidden"></div>
+  </section>
+
+  <section id="arHud" class="hidden">
+    <header class="hud"><span id="timer3" class="timer">--:--</span><span id="arDist" class="tag"></span></header>
+    <div id="arCompass" class="compass"></div>
+    <p id="arMsg" class="arMsg"></p>
+    <div class="arBar">
+      <button id="arExit" class="slim">Back to the map</button>
+    </div>
+  </section>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="card">
+      <h2 id="mTitle"></h2>
+      <div id="mBody"></div>
+      <form id="mForm" class="hidden" autocomplete="off">
+        <input id="mInput" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <p id="mFeedback" class="feedback"></p>
+        <button id="mSubmit" type="submit">OK</button>
+      </form>
+      <div class="mButtons">
+        <button id="mAlt" class="ghost hidden"></button>
+        <button id="mOk">OK</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="printArea"></div>
+<script src="lib/leaflet.js"></script>
+<script src="lib/jsQR.js"></script>
+<script src="lib/qrcode.js"></script>
+<script src="rules.js"></script>
+<script src="sync.js"></script>
+<script type="importmap">{"imports":{"three":"./lib/three.module.min.js"}}</script>
+<script type="module" src="game.js"></script>
+</body>
+</html>

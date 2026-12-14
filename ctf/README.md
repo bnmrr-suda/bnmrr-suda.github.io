@@ -1,0 +1,30 @@
+# AR Capture the Flag
+
+Outdoor game for 2 to 4 teams. Live at https://bnmrr-suda.github.io/ctf/
+
+## How a game runs
+1. **Host mode** (admin password, default `admin`): name the teams, add players and give each a role, pick lives, minutes,
+   coins needed and the win rule. Tap the map to set the play-area centre, the prison and (optionally) each team's flag.
+   Tap **Save and share the game**, then **Print the player cards** (one A5 card per player, worn on the back).
+2. Players open the game and tap **Scan my player card** (or join with the game code and pick their name).
+3. Before the start each team places its flag (where they stand, or on the map). The host taps **Start the game**.
+4. Snipers scan enemy cards to tag them (each tag costs a life; 20 s protection after a tag). With no lives left a player
+   walks to the prison. Medics free team-mates by scanning their card at the prison.
+5. Task force players search the dashed circle for the enemy flag. Within 45 m it shows up in AR; within 15 m they tap it to
+   grab it, then carry it back to their own flag spot and tap **Bring the flag home**. A carrier who is tagged drops it.
+6. Bonus items (? on the map) are picked up in AR within 15 m: extra life, knockout code (tag one enemy whatever your role),
+   map coin (shrinks the search circle; enough coins reveal the flag), move-flag pass.
+7. The game ends when a flag is brought home, a whole team is in prison, time runs out (most tags wins) or the host ends it.
+
+## How it works
+- `rules.js`: the rules. No game state is stored: every phone rebuilds it from the shared list of events sorted by time.
+- `sync.js`: Firebase Realtime Database through REST (EventSource stream + PUT). Writes made with no signal wait in a queue
+  on the phone and are sent later. Without a database address the game runs on one device only (practice).
+- `game.js`: player screens, map (Leaflet + OpenStreetMap / Esri satellite), card scanner (BarcodeDetector or jsQR),
+  AR view (camera + compass + GPS with three.js), host mode and card printing (qrcode-generator).
+- Data layout: `ctf1/<CODE>/cfg`, `ctf1/<CODE>/ev/<id>`, `ctf1/<CODE>/pos/<playerId>`.
+- Database rules: read/write allowed only under `ctf1/$game`.
+- `?practice`: tap the map to move yourself and pretend to scan cards (desk testing).
+- `?db=https://...`: use another database for this visit.
+
+Libraries in `lib/`: Leaflet (BSD-2), three.js (MIT), jsQR (Apache-2.0), qrcode-generator (MIT).
