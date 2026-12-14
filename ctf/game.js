@@ -114,9 +114,32 @@ async function joinGame(code, pid, db) {
   enterGame(true);
 }
 function pickPlayer(c, code, db) {
-  $('joinPick').innerHTML = '<p class="label">Who are you?</p>' + c.teams.map((t) => '<p class="small teamhead" style="--c:' + t.color + '">' + esc(t.name) + '</p>' +
-    c.players.filter((p) => p.team === t.id).map((p) => `<button class="pickbtn" data-pid="${p.id}"><i style="--c:${t.color}"></i>${esc(p.name)} <small>${CTF.ROLES[p.role].name}</small></button>`).join('')).join('');
-  $('joinPick').querySelectorAll('button').forEach((b) => { b.onclick = () => { me = { code, pid: b.dataset.pid, db }; ls.set('ctf-me', me); enterGame(true); }; });
+  const counts = (tid) => Object.keys(CTF.ROLES).map((r) => CTF.ROLES[r].icon + ' ' + c.players.filter((p) => p.team === tid && p.role === r).length).join('  ');
+  let team = null, role = null;
+  $('joinPick').innerHTML = `<h2 class="joinHead">${esc(c.name || 'Capture the Flag')} · game ${esc(code)}</h2>
+    <label for="jName">Your name</label><input id="jName" maxlength="20" autocomplete="off" placeholder="Your name">
+    <p class="label">Pick your team</p><div id="jTeams" class="picks">${c.teams.map((t) => `<button type="button" class="pickbtn" data-team="${t.id}"><i style="--c:${t.color}"></i>${esc(t.name)}<small>${c.players.filter((p) => p.team === t.id).length} players · ${counts(t.id)}</small></button>`).join('')}</div>
+    <p class="label">Pick your role</p><div id="jRoles" class="picks">${Object.keys(CTF.ROLES).map((r) => `<button type="button" class="pickbtn role" data-role="${r}"><b>${CTF.ROLES[r].icon} ${CTF.ROLES[r].name}</b><span>${CTF.ROLES[r].does}</span></button>`).join('')}</div>
+    <p id="jMsg" class="small bad"></p>
+    <button id="jGo" class="big">Join the game</button>
+    ${c.players.length ? '<p class="label">Already on the list? Tap your name</p>' + c.teams.map((t) => c.players.filter((p) => p.team === t.id).map((p) => `<button class="pickbtn existing" data-pid="${p.id}"><i style="--c:${t.color}"></i>${esc(p.name)} <small>${esc(t.name)} · ${CTF.ROLES[p.role].name}</small></button>`).join('')).join('') : ''}`;
+  const box = $('joinPick');
+  const press = (sel, attr, v) => box.querySelectorAll(sel).forEach((b) => b.setAttribute('aria-pressed', b.dataset[attr] === v));
+  box.querySelectorAll('[data-team]').forEach((b) => { b.onclick = () => { team = b.dataset.team; press('[data-team]', 'team', team); }; });
+  box.querySelectorAll('[data-role]').forEach((b) => { b.onclick = () => { role = b.dataset.role; press('[data-role]', 'role', role); }; });
+  box.querySelectorAll('.existing').forEach((b) => { b.onclick = () => { me = { code, pid: b.dataset.pid, db }; ls.set('ctf-me', me); enterGame(true); }; });
+  $('jGo').onclick = () => {
+    const name = $('jName').value.trim().replace(/\s+/g, ' ');
+    const bad = !name ? 'Type your name.' : !team ? 'Pick a team.' : !role ? 'Pick a role.' : c.players.some((p) => p.name.toLowerCase() === name.toLowerCase()) ? 'Someone already has that name. Add an initial.' : '';
+    if (bad) { $('jMsg').textContent = bad; return; }
+    const p = { id: newId(), name, team, role, t: Date.now() };
+    me = { code, pid: p.id, db }; ls.set('ctf-me', me);
+    enterGame(true);
+    sync.set('joined/' + p.id, p);
+    modal({ title: 'Welcome, ' + esc(name) + '!', html: '<p>You are on <b>' + esc(c.teams.find((t) => t.id === team).name) + '</b> as a <b>' + CTF.ROLES[role].name + '</b>.</p><p>' + CTF.ROLES[role].does + '</p><p>Ask the host for your player card and wear it on your back.</p>' });
+  };
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  setTimeout(() => $('jName').focus(), 300);
 }
 
 function enterGame(first) {
@@ -238,7 +261,7 @@ function objective(p) {
   const need = cfg.coins || 3, coins = st.teams[player.team].coins;
   if (st.phase === 'setup') {
     return ['Get ready', (myFlagSpot() ? 'Your team\'s flag is placed. You can still move it before the start. ' : 'First, <b>place your team\'s flag</b> somewhere inside the play area: where you stand, or tap a spot on the map. ') +
-      'The game starts when the host taps Start.'];
+      'Wear your player card on your back (the host prints them). The game starts when the host taps Start.'];
   }
   if (st.phase === 'over') return ['Game over', esc(st.log.length ? st.log[st.log.length - 1].text : '')];
   if (p.out) {
@@ -701,11 +724,14 @@ function buildCfg() {
   return { v: 1, code: H.code, name: H.name || 'Capture the Flag', teams: H.teams, players: H.players, lives: H.lives, minutes: H.minutes, coins: H.coins, mode: H.mode, prisonCheck: H.prisonCheck,
     center: H.center, radius: H.radius, prison: H.prison || H.center, bonuses: H.bonuses, flags: H.flags || {}, searchR: Math.min(150, Math.round(H.radius * 0.6)), savedAt: Date.now() };
 }
-function hostCheck() {
+const hostPlayers = () => (hSync && hSync.cfg ? Sync.merge(Object.assign({}, hSync.cfg, { players: H.players, teams: H.teams }), hSync.tree.joined).players : H.players);
+const PUBLIC_URL = 'https://bnmrr-suda.github.io/ctf/';
+const joinUrl = () => (location.hostname === 'appassets.androidplatform.net' || location.protocol === 'file:' ? PUBLIC_URL : location.origin + location.pathname);
+function hostCheck(forStart) {
   const issues = [];
   if (!H.center) issues.push('Tap the map with <b>Area centre</b> selected to set the play area.');
-  const empty = H.teams.filter((t) => !H.players.some((p) => p.team === t.id));
-  if (empty.length) issues.push(empty.map((t) => esc(t.name)).join(', ') + ' ' + (empty.length === 1 ? 'has' : 'have') + ' no players.');
+  const empty = H.teams.filter((t) => !hostPlayers().some((p) => p.team === t.id));
+  if (empty.length && forStart) issues.push(empty.map((t) => esc(t.name)).join(', ') + ' ' + (empty.length === 1 ? 'has' : 'have') + ' no players.');
   return issues;
 }
 $('hSave').onclick = () => {
@@ -722,6 +748,8 @@ $('hStart').onclick = () => {
   if (!hSync.cfg) return modal({ title: 'Share the game first', html: '<p>Tap <b>Save and share the game</b> before starting.</p>' });
   const s = hostState(); if (s.phase !== 'setup') return modal({ title: 'Already ' + (s.phase === 'running' ? 'running' : 'over'), html: '<p>Use Reset to play again.</p>' });
   const noFlag = H.teams.filter((t) => !s.teams[t.id].flag);
+  const empty = H.teams.filter((t) => !hostPlayers().some((p) => p.team === t.id));
+  if (empty.length) return modal({ title: 'Not ready yet', html: '<p>' + empty.map((t) => esc(t.name)).join(', ') + ' ' + (empty.length === 1 ? 'has' : 'have') + ' no players yet.</p>' });
   modal({ title: 'Start the game?', html: (noFlag.length ? '<p class="bad">' + noFlag.map((t) => esc(t.name)).join(', ') + ' ' + (noFlag.length === 1 ? 'has' : 'have') + ' not placed a flag. Their flag cannot be captured.</p>' : '<p>All flags are placed.</p>') + '<p>The clock starts on every phone: ' + H.minutes + ' minutes.</p>',
     ok: 'Start', onOk: () => { hSync.set('cfg', Object.assign(buildCfg(), { flags: hSync.cfg.flags })); hostEvent('start'); }, alt: 'Not yet' });
 };
@@ -739,7 +767,9 @@ function renderHostLive() {
   $('hLive').innerHTML = c.teams.map((t) => { const ts = s.teams[t.id];
     return `<div class="teamBox" style="--c:${t.color}"><div class="teamHead"><i></i><b>${esc(t.name)}</b> <span class="small">${ts.flag ? (ts.takenBy ? '⚑ flag taken!' : '⚑ placed') : '⚑ not placed'} · 🪙 ${ts.coins} · 🎯 ${ts.tags}${ts.out ? ' · OUT' : ''}</span></div>` +
       c.players.filter((p) => p.team === t.id).map((p) => { const ps = s.players[p.id], q = pos[p.id];
-        return `<div class="prow live"><span>${CTF.ROLES[p.role].icon} ${esc(p.name)}</span><span class="small">${ps.out ? '⛓ prison' : '❤️'.repeat(Math.min(ps.lives, 5))}${ps.carrying ? ' ⚑' : ''}${ps.strike ? ' ⚡' + ps.strike : ''}${ps.move ? ' 🚩' : ''} · ${q ? 'seen ' + fmt((Date.now() - q.t) / 1000) + ' ago' : 'not joined'}</span></div>`; }).join('') + '</div>'; }).join('');
+        const kick = H.players.some((x) => x.id === p.id) ? '' : `<button class="slim ghost kick" data-pid="${p.id}" aria-label="Remove ${esc(p.name)}">✕</button>`;
+        return `<div class="prow live"><span>${CTF.ROLES[p.role].icon} ${esc(p.name)}${kick}</span><span class="small">${ps.out ? '⛓ prison' : '❤️'.repeat(Math.min(ps.lives, 5))}${ps.carrying ? ' ⚑' : ''}${ps.strike ? ' ⚡' + ps.strike : ''}${ps.move ? ' 🚩' : ''} · ${q ? 'seen ' + fmt((Date.now() - q.t) / 1000) + ' ago' : 'no location yet'}</span></div>`; }).join('') + '</div>'; }).join('');
+  $('hLive').querySelectorAll('.kick').forEach((b) => { b.onclick = () => { const p = c.players.find((x) => x.id === b.dataset.pid); modal({ title: 'Remove ' + esc(p.name) + '?', html: '<p>They signed up themselves. Removing them takes them off the player list.</p>', ok: 'Remove', onOk: () => hSync.set('joined/' + p.id, null), alt: 'Keep' }); }; });
   renderFeed($('hFeed'), s);
   renderHostMap();
 }
@@ -752,6 +782,7 @@ function cardsHtml(c) {
     return `<figure class="pcard" style="--c:${t.color}"><div class="pband">${esc(t.name)} team</div><div class="pqr">${qrSvg(CTF.cardText(c.code, p.id))}</div><h2>${esc(p.name)}</h2><p>${CTF.ROLES[p.role].icon} ${CTF.ROLES[p.role].name} · Game ${c.code}</p><p class="tiny">Wear this on your back. Scan it with the game to join; a sniper scanning it tags you.</p></figure>`; }).join('') + '</div>';
 }
 const PRINT_CSS = '@page{size:A4;margin:8mm}body{margin:0;font:11pt/1.4 system-ui,sans-serif;color:#111}.pcard{margin:0;height:138mm;border:1px dashed #999;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;break-inside:avoid;page-break-inside:avoid}' +
+  '.gposter{text-align:center;padding-top:20mm}.gposter h1{font:800 32pt system-ui}.gposter p{font-size:16pt}.gqr{width:120mm;margin:8mm auto}.gqr svg{width:100%;height:auto}.bigcode{font:800 34pt monospace;letter-spacing:.15em}' +
   '.pband{background:var(--c);color:#fff;font:800 20pt system-ui;padding:2mm 10mm;border-radius:3mm;margin-bottom:4mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}.pcard h2{font:800 24pt system-ui;margin:3mm 0 1mm}.pcard p{margin:0;font-size:12pt;color:#333}.tiny{font-size:9pt}.pqr{width:88mm}.pqr svg{display:block;width:100%;height:auto}';
 function printHtml(html) {
   if (window.CTFNative && window.CTFNative.print) { window.CTFNative.print('<!DOCTYPE html><html><head><meta charset="utf-8"><style>' + PRINT_CSS + '</style></head><body>' + html + '</body></html>'); return; }
@@ -759,7 +790,12 @@ function printHtml(html) {
   setTimeout(() => { try { window.print(); } catch (e) {} }, 300);
 }
 addEventListener('afterprint', () => { document.body.classList.remove('printing'); $('printArea').innerHTML = ''; });
-$('hPrint').onclick = () => { const issues = hostCheck(); if (issues.length) return modal({ title: 'Not ready yet', html: '<ul><li>' + issues.join('</li><li>') + '</li></ul>' }); printHtml(cardsHtml(buildCfg())); };
+$('hPrint').onclick = () => { const issues = hostCheck(true); if (issues.length) return modal({ title: 'Not ready yet', html: '<ul><li>' + issues.join('</li><li>') + '</li></ul>' }); printHtml(cardsHtml(Object.assign(buildCfg(), { players: hostPlayers() }))); };
+function gameQrHtml() { return `<div class="gqr">${qrSvg(joinUrl())}</div><p class="center"><b class="bigcode">${H.code}</b></p><p class="center small">${esc(joinUrl())}</p>`; }
+$('hQR').onclick = () => {
+  if (!hSync || !hSync.cfg) return modal({ title: 'Share the game first', html: '<p>Tap <b>Save and share the game</b>, then show the QR.</p>' });
+  modal({ title: 'Scan to join ' + esc(H.name || 'the game'), html: gameQrHtml() + '<p>Players scan this with their phone camera to open the game, tap <b>Join a game</b>, type the game code <b>' + H.code + '</b>, then type their name and pick a team and a role.</p>', ok: 'Close', alt: 'Print it', onAlt: () => printHtml(`<section class="gposter"><h1>${esc(H.name || 'Capture the Flag')}</h1><p>Scan to open the game, tap Join a game and type the code</p>${gameQrHtml()}</section>`) });
+};
 
 // ---------- start screen ----------
 function renderStart() {
@@ -776,5 +812,6 @@ $('hostBack').onclick = () => { show($('host'), false); if (me) { show($('game')
 const IN_APP = params.has('app');
 if (IN_APP) { show($('hostBack'), false); document.body.classList.add('in-app'); }
 renderStart();
+if (params.get('code') && !params.has('host')) { const c = params.get('code').toUpperCase().replace(/[^A-Z0-9]/g, ''); show($('joinCodeBox')); $('joinCode').value = c; if (!ls.get('ctf-me', null) || ls.get('ctf-me', {}).code !== c) joinGame(c, null, dbUrl()); }
 if (params.has('host')) { show($('start'), false); openHost(); }
 window.__ctf = { get st() { return st; }, get cfg() { return cfg; }, get me() { return me; }, setPracticePos, eventFire, get H() { return H; }, get hSync() { return hSync; } };

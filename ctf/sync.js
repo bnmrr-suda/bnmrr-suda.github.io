@@ -120,17 +120,25 @@
     }
 
     // ---- helpers for the game ----
-    get cfg() { return this.tree.cfg || null; }
+    get cfg() { return Sync.merge(this.tree.cfg, this.tree.joined); }
     events() { const ev = this.tree.ev || {}; return Object.keys(ev).map((k) => Object.assign({ id: k }, ev[k])); }
     positions() { return this.tree.pos || {}; }
   }
 
+  // Players who signed themselves up (joined/<id>) are added to the host's player list.
+  Sync.merge = (c, joined) => {
+    if (!c) return null;
+    const base = Array.isArray(c.players) ? c.players : Object.values(c.players || {});
+    const extra = Object.values(joined || {}).filter((p) => p && p.id && p.name && !base.some((x) => x.id === p.id) && (c.teams || []).some((t) => t.id === p.team)).sort((a, b) => (a.t || 0) - (b.t || 0));
+    return Object.assign({}, c, { players: base.concat(extra) });
+  };
   // One-shot read (used to check a game code exists before joining).
   Sync.fetchCfg = async (db, code) => {
-    if (!db || db === 'local') { try { return (JSON.parse(localStorage.getItem('ctf-local-' + code) || '{}')).cfg || null; } catch (e) { return null; } }
-    const r = await fetch(db.replace(/\/+$/, '') + '/ctf1/' + code + '/cfg.json');
+    if (!db || db === 'local') { try { const t = JSON.parse(localStorage.getItem('ctf-local-' + code) || '{}'); return Sync.merge(t.cfg, t.joined); } catch (e) { return null; } }
+    const base = db.replace(/\/+$/, '') + '/ctf1/' + code;
+    const [r, j] = await Promise.all([fetch(base + '/cfg.json'), fetch(base + '/joined.json')]);
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    return r.json();
+    return Sync.merge(await r.json(), j.ok ? await j.json() : null);
   };
   window.CTFSync = Sync;
 })();
