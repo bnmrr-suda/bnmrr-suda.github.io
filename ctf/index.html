@@ -20,10 +20,10 @@
     <h1>Capture the Flag</h1>
     <p class="lead">Two or more teams, one flag each. Tag enemies by scanning the card on their back, free your team-mates from prison, and find the enemy flag in AR.</p>
     <button id="resumeBtn" class="big hidden">Back to my game</button>
-    <button id="joinScan" class="big">Scan my player card</button>
-    <button id="joinCodeBtn" class="ghost">Join with a game code</button>
+    <button id="joinCodeBtn" class="big">Join a game</button>
+    <button id="joinScan" class="ghost">Scan my player card</button>
     <div id="joinCodeBox" class="box hidden">
-      <label for="joinCode">Game code</label>
+      <label for="joinCode">Game code (ask the host)</label>
       <input id="joinCode" maxlength="8" placeholder="ABCDE" autocapitalize="characters" autocomplete="off">
       <button id="joinCodeGo" class="big alt">Find the game</button>
       <div id="joinPick" class="picks"></div>
@@ -78,6 +78,7 @@
         <div><label for="hCode">Game code</label><input id="hCode" maxlength="8" readonly></div>
       </div>
       <p class="label">Teams</p>
+      <p class="small">Players can sign up themselves: share the game, tap <b>Show the game QR</b> and let them scan it. They pick their own name, team and role. You can also add players here.</p>
       <div id="hTeamCount" class="seg"></div>
       <div id="hTeams" class="teams"></div>
       <div class="grid3">
@@ -102,6 +103,7 @@
       <input id="hDb" placeholder="https://...firebasedatabase.app (blank = this phone only)" autocomplete="off" spellcheck="false">
       <p id="hDbNote" class="small"></p>
       <button id="hSave" class="big">Save and share the game</button>
+      <button id="hQR" class="big alt">Show the game QR</button>
       <button id="hPrint" class="big alt">Print the player cards</button>
       <div class="grid2">
         <button id="hStart" class="big">Start the game</button>
