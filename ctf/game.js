@@ -3,7 +3,7 @@ import * as THREE from 'three';
 
 const CTF = window.CTF, Sync = window.CTFSync;
 // The shared Firebase Realtime Database for this site. Host mode can use another one.
-const DEFAULT_DB = '';
+const DEFAULT_DB = 'https://ar-capture-the-flag-default-rtdb.europe-west1.firebasedatabase.app';
 
 const $ = (id) => document.getElementById(id);
 const show = (el, on = true) => el.classList.toggle('hidden', !on);
