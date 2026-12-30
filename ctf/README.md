@@ -5,8 +5,11 @@ Outdoor game for 2 to 4 teams. Live at https://bnmrr-suda.github.io/ctf/
 ## How a game runs
 1. **Host mode** (admin password, default `admin`): name the teams, add players and give each a role, pick lives, minutes,
    coins needed and the win rule. Tap the map to set the play-area centre, the prison, each team's base and (optionally) each team's flag.
-   Tap **Save and share the game**, then **Print the player cards** (one A5 card per player, worn on the back).
-2. Players open the game and tap **Scan my player card** (or join with the game code and pick their name).
+   Tap **Save and share the game**. Print the **40 player cards** once (Red, Blue, Green and Yellow 1 to 10): they work in
+   every game. Team names can change per game; the card colour stays (Red cards play for team 1, and so on).
+2. Players tap **Scan my player card** (or **Join a game**), type the game code, then type their name and pick a role.
+   Without scanning, they pick their card's colour and number. A player's id is their card (`t2p7` = Blue 7).
+   At the end, **Player stats** shows who tagged whom and who freed whom.
 3. Before the start each team places its flag (where they stand, or on the map). The host taps **Start the game**.
 4. Snipers scan enemy cards to tag them. Each tag costs a life, and a player with lives left must walk back to their
    team's base (marked by the host; teams can't move it) and tap **Reset at base** before they can tag, grab or pick up

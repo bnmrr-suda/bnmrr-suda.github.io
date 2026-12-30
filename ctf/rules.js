@@ -13,8 +13,10 @@
     coin: { name: 'Map coin', icon: '🪙', text: 'Your team\'s search circle around the enemy flag gets smaller.' },
     move: { name: 'Move-flag pass', icon: '🚩', text: 'Your team can move its own flag to a new place once.' },
   };
-  C.COLORS = ['#d64545', '#2f6fdb', '#2e9e5b', '#e0a106'];
-  C.TEAM_NAMES = ['Red', 'Blue', 'Green', 'Gold'];
+  C.COLORS = ['#d64545', '#2f6fdb', '#2e9e5b', '#e3b505'];
+  C.TEAM_NAMES = ['Red', 'Blue', 'Green', 'Yellow'];
+  C.CARD_COLOURS = ['Red', 'Blue', 'Green', 'Yellow']; // card colour by team slot t1..t4; team names can change per game
+  C.TEAM_SIZE = 10;
   C.IMMUNE_MS = 20000;   // after a tag or a rescue, a player cannot be tagged again for this long
   C.CAPTURE_M = 15;      // how close the task force must be to grab a flag
   C.BONUS_M = 15;        // how close anyone must be to pick up a bonus
@@ -190,7 +192,31 @@
 
   // Text on the player cards. Format: CTF1|GAMECODE|PLAYERID
   C.cardText = (code, pid) => 'CTF1|' + code + '|' + pid;
-  C.parseCard = (text) => { const m = /^CTF1\|([A-Z0-9]{4,8})\|([a-z0-9]{2,12})$/.exec(String(text).trim()); return m ? { code: m[1], pid: m[2] } : null; };
+  // Reusable cards (Red 1-10, Blue 1-10, Green 1-10, Yellow 1-10) work in every game: CTF1|CARD|t2-7 is Blue 7.
+  // The player who joins with a card gets the id t2p7; a player the host typed in can be given a card number.
+  C.numberText = (team, n) => 'CTF1|CARD|' + team + '-' + n;
+  C.cardPid = (team, n) => team + 'p' + n;
+  C.cardLabel = (team, n) => (C.CARD_COLOURS[+String(team).slice(1) - 1] || '?') + ' ' + n;
+  C.parseCard = (text) => {
+    const t = String(text).trim();
+    const k = /^CTF1\|CARD\|(t[1-4])-(\d{1,2})$/.exec(t);
+    if (k) return { team: k[1], n: +k[2] };
+    const m = /^CTF1\|([A-Z0-9]{4,8})\|([a-z0-9]{2,12})$/.exec(t);
+    return m ? { code: m[1], pid: m[2] } : null;
+  };
+  C.playerByCard = (cfg, team, n) => (cfg.players || []).find((p) => p.id === C.cardPid(team, n) || (p.team === team && p.card != null && +p.card === +n)) || null;
+  C.cardOf = (p) => { const m = /^(t[1-4])p(\d{1,2})$/.exec(p.id); return m ? { team: m[1], n: +m[2] } : p.card != null ? { team: p.team, n: +p.card } : null; };
+  // End-of-game stats: who tagged whom, who freed whom.
+  C.stats = (cfg, st) => {
+    const out = {};
+    for (const p of cfg.players) out[p.id] = { tagged: [], taggedBy: [], freed: [], grabs: 0 };
+    for (const l of st.log) {
+      if (l.k === 'hit' && out[l.by] && out[l.target]) { out[l.by].tagged.push(l.target); out[l.target].taggedBy.push(l.by); }
+      if (l.k === 'revive' && out[l.by]) out[l.by].freed.push(l.target);
+      if (l.k === 'grab' && l.kind === 'flag' && out[l.by]) out[l.by].grabs++;
+    }
+    return out;
+  };
 
   if (typeof module === 'object' && module.exports) module.exports = C; else root.CTF = C;
 })(typeof window !== 'undefined' ? window : globalThis);
