@@ -100,43 +100,54 @@ function eventFire(k, data = {}) {
   return st.log.find((l) => l.id === id) || null;
 }
 
-async function joinGame(code, pid, db) {
+async function joinGame(code, pid, db, card) {
   db = db || dbUrl();
   let c = null;
   try { c = await Sync.fetchCfg(db, code); } catch (e) {
     return modal({ title: 'No connection', html: '<p>The game could not be reached. Check you have mobile data or Wi-Fi, then try again.</p>' });
   }
   if (!c) return modal({ title: 'Game not found', html: '<p>There is no game with the code <b>' + esc(code) + '</b> yet. Ask the host to tap <b>Save and share the game</b> first.</p>' });
+  if (card) {
+    const ex = CTF.playerByCard(c, card.team, card.n);
+    if (ex) { me = { code, pid: ex.id, db }; ls.set('ctf-me', me); enterGame(true); return; }
+    if (!c.teams.some((t) => t.id === card.team)) return modal({ title: 'Card not used in this game', html: '<p>Game ' + esc(code) + ' has ' + c.teams.length + ' teams, so the ' + esc(CTF.cardLabel(card.team, card.n).split(' ')[0]) + ' cards are not used. Ask the host for another card.</p>' });
+    return pickPlayer(c, code, db, card);
+  }
   if (!pid) return pickPlayer(c, code, db);
   const p = c.players.find((x) => x.id === pid);
   if (!p) return modal({ title: 'Card not in this game', html: '<p>That card is not on the player list of game ' + esc(code) + '. Ask the host to check the list and print the cards again.</p>' });
   me = { code, pid, db }; ls.set('ctf-me', me);
   enterGame(true);
 }
-function pickPlayer(c, code, db) {
+function pickPlayer(c, code, db, card) {
   const counts = (tid) => Object.keys(CTF.ROLES).map((r) => CTF.ROLES[r].icon + ' ' + c.players.filter((p) => p.team === tid && p.role === r).length).join('  ');
-  let team = null, role = null;
+  let team = card ? card.team : null, num = card ? card.n : null, role = null;
+  const cardTeam = card && c.teams.find((t) => t.id === card.team);
+  const numbers = (tid) => Array.from({ length: CTF.TEAM_SIZE }, (_, i) => i + 1).map((n) => { const who = CTF.playerByCard(c, tid, n); return `<button type="button" class="numbtn" data-n="${n}" ${who ? 'disabled title="' + esc(who.name) + '"' : ''}>${n}</button>`; }).join('');
   $('joinPick').innerHTML = `<h2 class="joinHead">${esc(c.name || 'Capture the Flag')} · game ${esc(code)}</h2>
+    ${card ? `<p class="cardIs" style="--c:${cardTeam.color}"><i></i>Card <b>${esc(CTF.cardLabel(card.team, card.n))}</b>: you play for <b>${esc(cardTeam.name)}</b>.</p>` : ''}
     <label for="jName">Your name</label><input id="jName" maxlength="20" autocomplete="off" placeholder="Your name">
-    <p class="label">Pick your team</p><div id="jTeams" class="picks">${c.teams.map((t) => `<button type="button" class="pickbtn" data-team="${t.id}"><i style="--c:${t.color}"></i>${esc(t.name)}<small>${c.players.filter((p) => p.team === t.id).length} players · ${counts(t.id)}</small></button>`).join('')}</div>
+    ${card ? '' : `<p class="label">Your card's colour</p><div id="jTeams" class="picks">${c.teams.map((t) => `<button type="button" class="pickbtn" data-team="${t.id}"><i style="--c:${t.color}"></i>${esc(CTF.CARD_COLOURS[+t.id.slice(1) - 1] || t.name)}${(CTF.CARD_COLOURS[+t.id.slice(1) - 1] || t.name) !== t.name ? ' · ' + esc(t.name) : ''}<small>${c.players.filter((p) => p.team === t.id).length} players · ${counts(t.id)}</small></button>`).join('')}</div>
+    <p class="label">Your card's number</p><div id="jNums" class="nums"><p class="small">Pick the colour first.</p></div>`}
     <p class="label">Pick your role</p><div id="jRoles" class="picks">${Object.keys(CTF.ROLES).map((r) => `<button type="button" class="pickbtn role" data-role="${r}"><b>${CTF.ROLES[r].icon} ${CTF.ROLES[r].name}</b><span>${CTF.ROLES[r].does}</span></button>`).join('')}</div>
     <p id="jMsg" class="small bad"></p>
     <button id="jGo" class="big">Join the game</button>
-    ${c.players.length ? '<p class="label">Already on the list? Tap your name</p>' + c.teams.map((t) => c.players.filter((p) => p.team === t.id).map((p) => `<button class="pickbtn existing" data-pid="${p.id}"><i style="--c:${t.color}"></i>${esc(p.name)} <small>${esc(t.name)} · ${CTF.ROLES[p.role].name}</small></button>`).join('')).join('') : ''}`;
+    ${c.players.length && !card ? '<p class="label">Already on the list? Tap your name</p>' + c.teams.map((t) => c.players.filter((p) => p.team === t.id).map((p) => `<button class="pickbtn existing" data-pid="${p.id}"><i style="--c:${t.color}"></i>${esc(p.name)} <small>${esc(t.name)} · ${CTF.ROLES[p.role].name}</small></button>`).join('')).join('') : ''}`;
   const box = $('joinPick');
   const press = (sel, attr, v) => box.querySelectorAll(sel).forEach((b) => b.setAttribute('aria-pressed', b.dataset[attr] === v));
-  box.querySelectorAll('[data-team]').forEach((b) => { b.onclick = () => { team = b.dataset.team; press('[data-team]', 'team', team); }; });
+  const wireNums = () => box.querySelectorAll('.numbtn').forEach((b) => { b.onclick = () => { num = +b.dataset.n; box.querySelectorAll('.numbtn').forEach((x) => x.setAttribute('aria-pressed', x === b)); }; });
+  box.querySelectorAll('[data-team]').forEach((b) => { b.onclick = () => { team = b.dataset.team; num = null; press('[data-team]', 'team', team); $('jNums').innerHTML = numbers(team); wireNums(); }; });
   box.querySelectorAll('[data-role]').forEach((b) => { b.onclick = () => { role = b.dataset.role; press('[data-role]', 'role', role); }; });
   box.querySelectorAll('.existing').forEach((b) => { b.onclick = () => { me = { code, pid: b.dataset.pid, db }; ls.set('ctf-me', me); enterGame(true); }; });
   $('jGo').onclick = () => {
     const name = $('jName').value.trim().replace(/\s+/g, ' ');
-    const bad = !name ? 'Type your name.' : !team ? 'Pick a team.' : !role ? 'Pick a role.' : c.players.some((p) => p.name.toLowerCase() === name.toLowerCase()) ? 'Someone already has that name. Add an initial.' : '';
+    const bad = !name ? 'Type your name.' : !team ? 'Pick the colour of your card.' : !num ? 'Pick the number on your card.' : !role ? 'Pick a role.' : CTF.playerByCard(c, team, num) ? 'Card ' + CTF.cardLabel(team, num) + ' is already taken.' : c.players.some((p) => p.name.toLowerCase() === name.toLowerCase()) ? 'Someone already has that name. Add an initial.' : '';
     if (bad) { $('jMsg').textContent = bad; return; }
-    const p = { id: newId(), name, team, role, t: Date.now() };
+    const p = { id: CTF.cardPid(team, num), name, team, role, card: num, t: Date.now() };
     me = { code, pid: p.id, db }; ls.set('ctf-me', me);
     enterGame(true);
     sync.set('joined/' + p.id, p);
-    modal({ title: 'Welcome, ' + esc(name) + '!', html: '<p>You are on <b>' + esc(c.teams.find((t) => t.id === team).name) + '</b> as a <b>' + CTF.ROLES[role].name + '</b>.</p><p>' + CTF.ROLES[role].does + '</p><p>Ask the host for your player card and wear it on your back.</p>' });
+    modal({ title: 'Welcome, ' + esc(name) + '!', html: '<p>You are on <b>' + esc(c.teams.find((t) => t.id === team).name) + '</b> as a <b>' + CTF.ROLES[role].name + '</b>.</p><p>' + CTF.ROLES[role].does + '</p><p>Wear card <b>' + esc(CTF.cardLabel(team, num)) + '</b> on your back.</p>' });
   };
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   setTimeout(() => $('jName').focus(), 300);
@@ -194,7 +205,7 @@ function alertNew() {
     if (arOn) arMsg(l.text);
     else if (!modalOpen()) {
       const title = l.kind === 'end' ? (st.winner === player.team ? 'You win!' : st.winner ? 'Game over' : 'Game over') : l.target === me.pid ? (l.k === 'revive' ? 'You are free!' : st.players[me.pid].out ? 'You are out!' : 'You were hit!') : l.k === 'start' ? 'Go!' : 'Heads up';
-      modal({ title, html: '<p>' + esc(l.text) + '</p>' + (l.target === me.pid && st.players[me.pid].out ? '<p>Walk to the prison (⛓ on the map) and wait for a medic from your team to scan your card.</p>' : l.target === me.pid && l.k === 'hit' && st.players[me.pid].down ? '<p>Go back to your base (🏠 on the map) and tap <b>Reset at base</b>.</p>' : '') });
+      modal({ title, html: '<p>' + esc(l.text) + '</p>' + (l.kind === 'end' ? '<p class="small">Tap <b>Player stats</b> on the game screen to see who tagged whom.</p>' : '') + (l.target === me.pid && st.players[me.pid].out ? '<p>Walk to the prison (⛓ on the map) and wait for a medic from your team to scan your card.</p>' : l.target === me.pid && l.k === 'hit' && st.players[me.pid].down ? '<p>Go back to your base (🏠 on the map) and tap <b>Reset at base</b>.</p>' : '') });
     }
   }
 }
@@ -251,11 +262,13 @@ function renderGame() {
   show($('scanBtn'), canScan);
   show($('moveFlag'), active && p.move > 0);
   show($('dropBtn'), active && !!p.carrying);
+  show($('statsBtn'), st.phase === 'over');
   // bag
   const bag = [];
   if (p.strike) bag.push(`<span>⚡ Knockout code ×${p.strike}</span>`);
   if (p.move) bag.push(`<span>🚩 Move-flag pass ×${p.move}</span>`);
   bag.push(`<span>🪙 Team coins ${st.teams[player.team].coins}/${cfg.coins || 3}</span>`);
+  const myCard = CTF.cardOf(player); if (myCard) bag.push(`<span>🪪 Card ${esc(CTF.cardLabel(myCard.team, myCard.n))}</span>`);
   if (p.tags) bag.push(`<span>🎯 Tags ${p.tags}</span>`);
   if (p.saves) bag.push(`<span>✚ Rescues ${p.saves}</span>`);
   $('bag').innerHTML = bag.join('');
@@ -302,6 +315,15 @@ function renderFeed(el, s = st) {
   const start = s.startedAt;
   el.innerHTML = s.log.slice(-10).reverse().map((l) => `<li class="${l.kind}"><time>${start && l.t >= start ? fmt((l.t - start) / 1000) : ''}</time>${esc(l.text)}</li>`).join('') || '<li>Nothing yet.</li>';
 }
+
+function statsHtml(c, s) {
+  const S = CTF.stats(c, s), nm = (id) => { const p = c.players.find((x) => x.id === id); return p ? esc(p.name) : '?'; };
+  const list = (ids) => { const n = {}; ids.forEach((i) => { n[i] = (n[i] || 0) + 1; }); return Object.keys(n).map((i) => nm(i) + (n[i] > 1 ? ' ×' + n[i] : '')).join(', ') || '–'; };
+  const rows = c.players.slice().sort((a, b) => S[b.id].tagged.length - S[a.id].tagged.length || S[a.id].taggedBy.length - S[b.id].taggedBy.length);
+  return '<div class="statsWrap"><table class="stats"><thead><tr><th>Player</th><th>Tagged</th><th>Tagged by</th><th>Freed</th></tr></thead><tbody>' + rows.map((p) => { const t = c.teams.find((x) => x.id === p.team) || { color: '#888' }, x = S[p.id];
+    return `<tr><td><i style="--c:${t.color}"></i>${esc(p.name)}${x.grabs ? ' ⚑' : ''}</td><td><b>${x.tagged.length}</b> ${x.tagged.length ? '<small>' + list(x.tagged) + '</small>' : ''}</td><td><b>${x.taggedBy.length}</b> ${x.taggedBy.length ? '<small>' + list(x.taggedBy) + '</small>' : ''}</td><td>${x.freed.length ? '<b>' + x.freed.length + '</b> <small>' + list(x.freed) + '</small>' : '–'}</td></tr>`; }).join('') + '</tbody></table></div>';
+}
+$('statsBtn').onclick = () => modal({ title: 'Player stats', html: statsHtml(cfg, st) });
 
 function renderMap() {
   const g = map.layer; g.clearLayers();
@@ -384,7 +406,7 @@ function renderPracticeCards() {
   show($('practiceCards'), !!on);
   if (!on) return;
   $('practiceCards').innerHTML = '<p class="small">Practice: pretend to scan</p>' + cfg.players.filter((p) => p.id !== me.pid).map((p) => `<button class="pickbtn" data-pid="${p.id}"><i style="--c:${teamOf(p.team).color}"></i>${esc(p.name)} <small>${esc(teamOf(p.team).name)}</small></button>`).join('');
-  $('practiceCards').querySelectorAll('button').forEach((b) => { b.onclick = () => gotCard(CTF.cardText(me.code, b.dataset.pid)); });
+  $('practiceCards').querySelectorAll('button').forEach((b) => { b.onclick = () => { const k = CTF.cardOf(playerOf(b.dataset.pid)); gotCard(k ? CTF.numberText(k.team, k.n) : CTF.cardText(me.code, b.dataset.pid)); }; });
 }
 async function scanLoop() {
   if (!stream) return;
@@ -413,11 +435,26 @@ function closeScanner() {
   if (scanMode === 'join' || !me) { show($('start')); } else { show($('game')); setTimeout(() => map && map.invalidateSize(), 50); }
 }
 $('scanClose').onclick = closeScanner;
-let lastBad = 0;
+let lastBad = 0, pendingCard = null;
 function gotCard(text) {
   const c = CTF.parseCard(text);
   if (!c) { $('scanMsg').textContent = 'That is not a Capture the Flag player card.'; return false; }
-  if (scanMode === 'join') { closeScanner(); joinGame(c.code, c.pid, dbUrl()); return true; }
+  if (scanMode === 'join') {
+    closeScanner();
+    if (c.team) {
+      const code = $('joinCode').value.trim().toUpperCase();
+      if (code.length >= 4) { joinGame(code, null, dbUrl(), c); return true; }
+      pendingCard = c; show($('joinCodeBox')); $('joinPick').innerHTML = '<p class="small">Card <b>' + esc(CTF.cardLabel(c.team, c.n)) + '</b> scanned. Now type the game code and tap <b>Find the game</b>.</p>'; $('joinCode').focus();
+      return true;
+    }
+    joinGame(c.code, c.pid, dbUrl()); return true;
+  }
+  if (c.team) {
+    const tp = CTF.playerByCard(cfg, c.team, c.n);
+    if (!tp) { $('scanMsg').textContent = 'Nobody in this game has card ' + CTF.cardLabel(c.team, c.n) + '.'; return false; }
+    if (tp.id === me.pid) { $('scanMsg').textContent = 'That is your own card.'; return false; }
+    closeScanner(); actOnPlayer(tp.id); return true;
+  }
   if (c.code !== me.code) { $('scanMsg').textContent = 'That card belongs to another game (' + c.code + ').'; return false; }
   if (c.pid === me.pid) { $('scanMsg').textContent = 'That is your own card.'; return false; }
   closeScanner(); actOnPlayer(c.pid); return true;
@@ -671,15 +708,22 @@ function renderHost() {
   $('hTeamCount').innerHTML = [2, 3, 4].map((n) => `<button data-n="${n}" aria-pressed="${H.teams.length === n}">${n} teams</button>`).join('');
   $('hTeamCount').querySelectorAll('button').forEach((b) => { b.onclick = () => { const n = +b.dataset.n; while (H.teams.length < n) { const i = H.teams.length; H.teams.push({ id: 't' + (i + 1), name: CTF.TEAM_NAMES[i], color: CTF.COLORS[i] }); } H.teams = H.teams.slice(0, n); H.players = H.players.filter((p) => H.teams.some((t) => t.id === p.team)); hSave(); renderHost(); }; });
   $('hTeams').innerHTML = H.teams.map((t) => `<div class="teamBox" style="--c:${t.color}"><div class="teamHead"><i></i><input data-team="${t.id}" class="tname" value="${esc(t.name)}" maxlength="16"></div>
-    ${H.players.filter((p) => p.team === t.id).map((p) => `<div class="prow"><input class="pname" data-pid="${p.id}" value="${esc(p.name)}" maxlength="20"><select class="prole" data-pid="${p.id}">${Object.keys(CTF.ROLES).map((r) => `<option value="${r}" ${p.role === r ? 'selected' : ''}>${CTF.ROLES[r].name}</option>`).join('')}</select><button class="slim ghost pdel" data-pid="${p.id}" aria-label="Remove ${esc(p.name)}">✕</button></div>`).join('')}
+    ${H.players.filter((p) => p.team === t.id).map((p) => `<div class="prow card4"><input class="pname" data-pid="${p.id}" value="${esc(p.name)}" maxlength="20"><select class="pcardno" data-pid="${p.id}" aria-label="Card number for ${esc(p.name)}"><option value="">Card</option>${Array.from({ length: CTF.TEAM_SIZE }, (_, i) => i + 1).map((n) => `<option value="${n}" ${+p.card === n ? 'selected' : ''}>${n}</option>`).join('')}</select><select class="prole" data-pid="${p.id}">${Object.keys(CTF.ROLES).map((r) => `<option value="${r}" ${p.role === r ? 'selected' : ''}>${CTF.ROLES[r].name}</option>`).join('')}</select><button class="slim ghost pdel" data-pid="${p.id}" aria-label="Remove ${esc(p.name)}">✕</button></div>`).join('')}
     <button class="slim padd" data-team="${t.id}">+ Add player</button></div>`).join('');
   $('hTeams').querySelectorAll('.tname').forEach((i) => { i.onchange = () => { H.teams.find((t) => t.id === i.dataset.team).name = i.value.trim() || 'Team'; hSave(); renderTools(); }; });
   $('hTeams').querySelectorAll('.pname').forEach((i) => { i.onchange = () => { H.players.find((p) => p.id === i.dataset.pid).name = i.value.trim() || 'Player'; hSave(); }; });
+  $('hTeams').querySelectorAll('.pcardno').forEach((i) => { i.onchange = () => { const p = H.players.find((x) => x.id === i.dataset.pid);
+    if (!i.value) { delete p.card; hSave(); return; }
+    const n = +i.value, other = hostPlayers().find((x) => x.id !== p.id && (CTF.cardOf(x) || {}).team === p.team && CTF.cardOf(x).n === n);
+    if (other) { modal({ title: 'Card already given', html: '<p>Card ' + esc(CTF.cardLabel(p.team, n)) + ' belongs to ' + esc(other.name) + '.</p>' }); i.value = p.card || ''; return; }
+    p.card = n; hSave(); }; });
   $('hTeams').querySelectorAll('.prole').forEach((i) => { i.onchange = () => { H.players.find((p) => p.id === i.dataset.pid).role = i.value; hSave(); }; });
   $('hTeams').querySelectorAll('.pdel').forEach((b) => { b.onclick = () => { H.players = H.players.filter((p) => p.id !== b.dataset.pid); hSave(); renderHost(); }; });
   $('hTeams').querySelectorAll('.padd').forEach((b) => { b.onclick = () => {
     const tp = H.players.filter((p) => p.team === b.dataset.team), roles = ['task', 'sniper', 'medic', 'task', 'sniper', 'task'];
-    H.players.push({ id: newId(), name: teamOfH(b.dataset.team).name + ' ' + (tp.length + 1), team: b.dataset.team, role: roles[tp.length % roles.length] }); hSave(); renderHost();
+    const used = hostPlayers().filter((x) => x.team === b.dataset.team).map((x) => (CTF.cardOf(x) || {}).n), free = Array.from({ length: CTF.TEAM_SIZE }, (_, i) => i + 1).find((n) => !used.includes(n));
+    const np = { id: newId(), name: teamOfH(b.dataset.team).name + ' ' + (tp.length + 1), team: b.dataset.team, role: roles[tp.length % roles.length] }; if (free) np.card = free;
+    H.players.push(np); hSave(); renderHost();
     const ins = $('hTeams').querySelectorAll('.pname'); const last = [...ins].filter((x) => x.closest('.teamBox').querySelector('.tname').dataset.team === b.dataset.team).pop(); if (last) { last.focus(); last.select(); }
   }; });
   $('hLives').value = H.lives; $('hMinutes').value = H.minutes; $('hCoins').value = H.coins; $('hMode').value = H.mode; $('hPrisonCheck').value = H.prisonCheck ? '1' : '0'; $('hBaseReset').value = H.baseReset === false ? '0' : '1';
@@ -784,18 +828,26 @@ function renderHostLive() {
     return `<div class="teamBox" style="--c:${t.color}"><div class="teamHead"><i></i><b>${esc(t.name)}</b> <span class="small">${ts.flag ? (ts.takenBy ? '⚑ flag taken!' : '⚑ placed') : '⚑ not placed'} · 🪙 ${ts.coins} · 🎯 ${ts.tags}${ts.out ? ' · OUT' : ''}</span></div>` +
       c.players.filter((p) => p.team === t.id).map((p) => { const ps = s.players[p.id], q = pos[p.id];
         const kick = H.players.some((x) => x.id === p.id) ? '' : `<button class="slim ghost kick" data-pid="${p.id}" aria-label="Remove ${esc(p.name)}">✕</button>`;
-        return `<div class="prow live"><span>${CTF.ROLES[p.role].icon} ${esc(p.name)}${kick}</span><span class="small">${ps.out ? '⛓ prison' : '❤️'.repeat(Math.min(ps.lives, 5))}${ps.carrying ? ' ⚑' : ''}${ps.strike ? ' ⚡' + ps.strike : ''}${ps.move ? ' 🚩' : ''} · ${q ? 'seen ' + fmt((Date.now() - q.t) / 1000) + ' ago' : 'no location yet'}</span></div>`; }).join('') + '</div>'; }).join('');
+        return `<div class="prow live"><span>${CTF.ROLES[p.role].icon} ${esc(p.name)}${CTF.cardOf(p) ? ' <small>' + esc(CTF.cardLabel(CTF.cardOf(p).team, CTF.cardOf(p).n)) + '</small>' : ''}${kick}</span><span class="small">${ps.out ? '⛓ prison' : '❤️'.repeat(Math.min(ps.lives, 5))}${ps.carrying ? ' ⚑' : ''}${ps.strike ? ' ⚡' + ps.strike : ''}${ps.move ? ' 🚩' : ''} · ${q ? 'seen ' + fmt((Date.now() - q.t) / 1000) + ' ago' : 'no location yet'}</span></div>`; }).join('') + '</div>'; }).join('');
   $('hLive').querySelectorAll('.kick').forEach((b) => { b.onclick = () => { const p = c.players.find((x) => x.id === b.dataset.pid); modal({ title: 'Remove ' + esc(p.name) + '?', html: '<p>They signed up themselves. Removing them takes them off the player list.</p>', ok: 'Remove', onOk: () => hSync.set('joined/' + p.id, null), alt: 'Keep' }); }; });
   renderFeed($('hFeed'), s);
+  $('hStats').innerHTML = s.startedAt ? '<h2>Player stats</h2>' + statsHtml(c, s) : '';
   renderHostMap();
 }
 setInterval(() => { if (H && !$('host').classList.contains('hidden')) renderHostLive(); }, 2000);
 
 // ---------- printing the player cards ----------
 function qrSvg(text) { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 8, margin: 2, scalable: true }); }
+function setCardsHtml(teams) {
+  const out = [];
+  for (let i = 0; i < teams; i++) for (let n = 1; n <= CTF.TEAM_SIZE; n++) { const t = 't' + (i + 1);
+    out.push(`<figure class="pcard" style="--c:${CTF.COLORS[i]}"><div class="pband">${CTF.CARD_COLOURS[i]} ${n}</div><div class="pqr">${qrSvg(CTF.numberText(t, n))}</div><h2>${CTF.CARD_COLOURS[i]} team · Player ${n}</h2><p class="tiny">Wear this on your back. To join a game, scan this card, then type your name and pick a role. A sniper scanning it tags you. Works in every game.</p></figure>`); }
+  return '<div class="pcards">' + out.join('') + '</div>';
+}
+$('hPrintSet').onclick = () => printHtml(setCardsHtml(4));
 function cardsHtml(c) {
   return '<div class="pcards">' + c.players.map((p) => { const t = c.teams.find((x) => x.id === p.team);
-    return `<figure class="pcard" style="--c:${t.color}"><div class="pband">${esc(t.name)} team</div><div class="pqr">${qrSvg(CTF.cardText(c.code, p.id))}</div><h2>${esc(p.name)}</h2><p>${CTF.ROLES[p.role].icon} ${CTF.ROLES[p.role].name} · Game ${c.code}</p><p class="tiny">Wear this on your back. Scan it with the game to join; a sniper scanning it tags you.</p></figure>`; }).join('') + '</div>';
+    return `<figure class="pcard" style="--c:${t.color}"><div class="pband">${esc(t.name)} team</div><div class="pqr">${qrSvg(CTF.cardOf(p) ? CTF.numberText(CTF.cardOf(p).team, CTF.cardOf(p).n) : CTF.cardText(c.code, p.id))}</div><h2>${esc(p.name)}</h2><p>${CTF.ROLES[p.role].icon} ${CTF.ROLES[p.role].name} · Game ${c.code}</p><p class="tiny">Wear this on your back. Scan it with the game to join; a sniper scanning it tags you.</p></figure>`; }).join('') + '</div>';
 }
 const PRINT_CSS = '@page{size:A4;margin:8mm}body{margin:0;font:11pt/1.4 system-ui,sans-serif;color:#111}.pcard{margin:0;height:138mm;border:1px dashed #999;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;break-inside:avoid;page-break-inside:avoid}' +
   '.gposter{text-align:center;padding-top:20mm}.gposter h1{font:800 32pt system-ui}.gposter p{font-size:16pt}.gqr{width:120mm;margin:8mm auto}.gqr svg{width:100%;height:auto}.bigcode{font:800 34pt monospace;letter-spacing:.15em}' +
@@ -822,7 +874,7 @@ function renderStart() {
 }
 $('resumeBtn').onclick = () => { me = ls.get('ctf-me', null); if (me) enterGame(false); };
 $('joinCodeBtn').onclick = () => { show($('joinCodeBox')); $('joinCode').focus(); };
-$('joinCodeGo').onclick = () => { const c = $('joinCode').value.trim().toUpperCase(); if (c.length >= 4) joinGame(c, null, dbUrl()); };
+$('joinCodeGo').onclick = () => { const c = $('joinCode').value.trim().toUpperCase(); if (c.length >= 4) { const k = pendingCard; pendingCard = null; joinGame(c, null, dbUrl(), k); } };
 $('hostBtn').onclick = openHost;
 $('hostBack').onclick = () => { show($('host'), false); if (me) { show($('game')); setTimeout(() => map && map.invalidateSize(), 50); } else { show($('start')); renderStart(); } };
 const IN_APP = params.has('app');
@@ -830,4 +882,4 @@ if (IN_APP) { show($('hostBack'), false); document.body.classList.add('in-app');
 renderStart();
 if (params.get('code') && !params.has('host')) { const c = params.get('code').toUpperCase().replace(/[^A-Z0-9]/g, ''); show($('joinCodeBox')); $('joinCode').value = c; if (!ls.get('ctf-me', null) || ls.get('ctf-me', {}).code !== c) joinGame(c, null, dbUrl()); }
 if (params.has('host')) { show($('start'), false); openHost(); }
-window.__ctf = { get st() { return st; }, get cfg() { return cfg; }, get me() { return me; }, setPracticePos, eventFire, get H() { return H; }, get hSync() { return hSync; } };
+window.__ctf = { get st() { return st; }, get cfg() { return cfg; }, get me() { return me; }, setPracticePos, eventFire, get H() { return H; }, get hSync() { return hSync; }, scan: (text, mode) => { scanMode = mode; return gotCard(text); } };
