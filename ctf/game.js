@@ -205,7 +205,7 @@ function alertNew() {
     if (arOn) arMsg(l.text);
     else if (!modalOpen()) {
       const title = l.kind === 'end' ? (st.winner === player.team ? 'You win!' : st.winner ? 'Game over' : 'Game over') : l.target === me.pid ? (l.k === 'revive' ? 'You are free!' : st.players[me.pid].out ? 'You are out!' : 'You were hit!') : l.k === 'start' ? 'Go!' : 'Heads up';
-      modal({ title, html: '<p>' + esc(l.text) + '</p>' + (l.kind === 'end' ? '<p class="small">Tap <b>Player stats</b> on the game screen to see who tagged whom.</p>' : '') + (l.target === me.pid && st.players[me.pid].out ? '<p>Walk to the prison (⛓ on the map) and wait for a medic from your team to scan your card.</p>' : l.target === me.pid && l.k === 'hit' && st.players[me.pid].down ? '<p>Go back to your base (🏠 on the map) and tap <b>Reset at base</b>.</p>' : '') });
+      modal({ title, html: '<p>' + esc(l.text) + '</p>' + (l.target === me.pid && st.players[me.pid].out ? '<p>Walk to the prison (⛓ on the map) and wait for a medic from your team to scan your card.</p>' : l.target === me.pid && l.k === 'hit' && st.players[me.pid].down ? '<p>Go back to your base (🏠 on the map) and tap <b>Reset at base</b>.</p>' : '') });
     }
   }
 }
@@ -262,7 +262,7 @@ function renderGame() {
   show($('scanBtn'), canScan);
   show($('moveFlag'), active && p.move > 0);
   show($('dropBtn'), active && !!p.carrying);
-  show($('statsBtn'), st.phase === 'over');
+  show($('statsBtn'), st.phase === 'over' && !!(sync.tree.share && sync.tree.share.stats));
   // bag
   const bag = [];
   if (p.strike) bag.push(`<span>⚡ Knockout code ×${p.strike}</span>`);
@@ -814,8 +814,8 @@ $('hStart').onclick = () => {
     ok: 'Start', onOk: () => { hSync.set('cfg', Object.assign(buildCfg(), { flags: hSync.cfg.flags })); hostEvent('start'); }, alt: 'Not yet' });
 };
 $('hStop').onclick = () => modal({ title: 'End the game now?', ok: 'End it', onOk: () => hostEvent('stop'), alt: 'Keep playing' });
-$('hReset').onclick = () => modal({ title: 'Reset and play again?', html: '<p>Lives, prison, coins and bonus items reset. Flags stay where they are. The same cards keep working.</p>', ok: 'Reset', onOk: () => { const s = hostState(); const flags = {}; if (s) for (const t of H.teams) if (s.teams[t.id].flag) flags[t.id] = s.teams[t.id].flag; H.seed = newId(); H.bonuses = []; hSave(); hSync.set('cfg', buildCfg()); hostEvent('reset', { flags }); renderHostMap(); }, alt: 'Cancel' });
-$('hNew').onclick = () => modal({ title: 'Start a new game?', html: '<p>The new game gets a new code, so you will need to print new cards. Teams, players and settings are kept.</p>', ok: 'New game', onOk: () => { H.code = newCode(); H.seed = newId(); H.bonuses = []; H.flags = {}; hSave(); hostConnect(); renderHost(); }, alt: 'Cancel' });
+$('hReset').onclick = () => modal({ title: 'Reset and play again?', html: '<p>Lives, prison, coins and bonus items reset. Flags stay where they are. The same cards keep working.</p>', ok: 'Reset', onOk: () => { const s = hostState(); const flags = {}; if (s) for (const t of H.teams) if (s.teams[t.id].flag) flags[t.id] = s.teams[t.id].flag; H.seed = newId(); H.bonuses = []; hSave(); hSync.set('cfg', buildCfg()); hSync.set('share/stats', null); hostEvent('reset', { flags }); renderHostMap(); }, alt: 'Cancel' });
+$('hNew').onclick = () => modal({ title: 'Start a new game?', html: '<p>The new game gets a new code. The 40 player cards keep working; name cards printed for this game do not. Teams, players and settings are kept.</p>', ok: 'New game', onOk: () => { H.code = newCode(); H.seed = newId(); H.bonuses = []; H.flags = {}; hSave(); hostConnect(); renderHost(); }, alt: 'Cancel' });
 $('hPw').onclick = () => askPassword('Change admin password', () => formModal('New admin password', 'Type the new password (at least 4 characters).', { type: 'password', placeholder: 'New password', button: 'Save', then: async (v) => { if (v.length < 4) return 'Use at least 4 characters.'; ls.set(ADMIN_KEY, await hash(v)); formDone(); modal({ title: 'Password changed', html: '<p>Saved on this phone.</p>' }); } }), 'Enter the current admin password first.');
 function renderHostLive() {
   if (!H) return;
@@ -831,7 +831,10 @@ function renderHostLive() {
         return `<div class="prow live"><span>${CTF.ROLES[p.role].icon} ${esc(p.name)}${CTF.cardOf(p) ? ' <small>' + esc(CTF.cardLabel(CTF.cardOf(p).team, CTF.cardOf(p).n)) + '</small>' : ''}${kick}</span><span class="small">${ps.out ? '⛓ prison' : '❤️'.repeat(Math.min(ps.lives, 5))}${ps.carrying ? ' ⚑' : ''}${ps.strike ? ' ⚡' + ps.strike : ''}${ps.move ? ' 🚩' : ''} · ${q ? 'seen ' + fmt((Date.now() - q.t) / 1000) + ' ago' : 'no location yet'}</span></div>`; }).join('') + '</div>'; }).join('');
   $('hLive').querySelectorAll('.kick').forEach((b) => { b.onclick = () => { const p = c.players.find((x) => x.id === b.dataset.pid); modal({ title: 'Remove ' + esc(p.name) + '?', html: '<p>They signed up themselves. Removing them takes them off the player list.</p>', ok: 'Remove', onOk: () => hSync.set('joined/' + p.id, null), alt: 'Keep' }); }; });
   renderFeed($('hFeed'), s);
-  $('hStats').innerHTML = s.startedAt ? '<h2>Player stats</h2>' + statsHtml(c, s) : '';
+  const shared = !!(hSync.tree.share && hSync.tree.share.stats);
+  $('hStats').innerHTML = s.startedAt ? '<h2>Player stats</h2><p class="small">Only you can see these' + (shared ? ' and the players can too: you shared them.' : ' until you share them.') + '</p>' + statsHtml(c, s) +
+    `<button id="hShareStats" class="${shared ? 'ghost' : 'big alt'}">${shared ? 'Stop sharing the stats' : 'Share the stats with the players'}</button>` : '';
+  if ($('hShareStats')) $('hShareStats').onclick = () => { hSync.set('share/stats', shared ? null : true); renderHostLive(); };
   renderHostMap();
 }
 setInterval(() => { if (H && !$('host').classList.contains('hidden')) renderHostLive(); }, 2000);
